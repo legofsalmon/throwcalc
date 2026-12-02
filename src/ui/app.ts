@@ -3,6 +3,7 @@ import { demoScene } from '../core/demo';
 import { FitMode, fitKeepingPosition, fitMovingProjector } from '../core/fit';
 import * as optics from '../core/optics';
 import { aimAngles, poseMatrix } from '../core/pose';
+import { SURFACE_PRESETS } from '../data/surfaces';
 import { decodeShare, encodeShare, sceneFromJson, sceneToJson } from '../core/serialize';
 import {
   BOX_PRESETS, BoxKind, GENERIC_LENSES, Item, PROJECTOR_COLORS, Person, Plot, Projector, RESOLUTIONS, Scene, Screen,
@@ -392,6 +393,37 @@ export class App {
     );
   }
 
+  /** Typical gains for common surfaces; picking one fills in the Gain field. */
+  private surfacePicker(id: string): HTMLElement {
+    const sel = h('select', { 'aria-label': 'Typical surface' },
+      h('option', { value: '' }, 'Custom gain'),
+      ...SURFACE_PRESETS.map((p, i) => h('option', { value: String(i), title: p.note }, `${p.name} (typ. ${p.gain.toFixed(1)})`)),
+    );
+    sel.addEventListener('change', () => {
+      const p = SURFACE_PRESETS[Number(sel.value)];
+      if (sel.value !== '' && p) this.store.patch(id, { gain: p.gain } as Partial<Item>);
+    });
+    this.syncers.push(() => {
+      const it = this.store.item(id) as Screen | null;
+      if (!it || document.activeElement === sel) return;
+      // Keep the chosen preset while its gain still matches; otherwise show the first match, or Custom.
+      const chosen = SURFACE_PRESETS[Number(sel.value)];
+      if (sel.value !== '' && chosen && Math.abs(chosen.gain - it.gain) < 1e-6) return;
+      const i = SURFACE_PRESETS.findIndex((p) => Math.abs(p.gain - it.gain) < 1e-6);
+      sel.value = i < 0 ? '' : String(i);
+    });
+    const note = h('p', { class: 'hint' });
+    this.syncers.push(() => {
+      const p = sel.value === '' ? null : SURFACE_PRESETS[Number(sel.value)];
+      note.textContent = p ? p.note : '';
+      note.hidden = !p;
+    });
+    return h('div', {},
+      h('label', { class: 'field', title: 'Typical on-axis gain for common surfaces. A starting point: check the figure for your actual material.' },
+        h('span', { class: 'lbl' }, 'Surface'), sel),
+      note);
+  }
+
   private textField(id: string, label: string, key: 'name'): HTMLElement {
     const input = h('input', { type: 'text', maxLength: 80 });
     input.addEventListener('change', () => this.store.patch(id, { [key]: input.value || 'Item' } as Partial<Item>));
@@ -465,7 +497,8 @@ export class App {
         h('div', { class: 'chips' }, h('span', { class: 'lbl' }, 'Set height for'),
           ...([['16:9', 16 / 9], ['16:10', 1.6], ['4:3', 4 / 3], ['2.39:1', 2.39]] as [string, number][]).map(([label, a]) =>
             h('button', { onclick: () => { const s = this.store.item(id) as Screen; this.store.patch(id, { height: s.width / a }); } }, label))),
-        this.field<Screen>(id, { label: 'Gain', kind: 'num', min: 0.05, max: 10, step: 0.1, title: 'Screen gain. 1.0 is a matte white surface.', get: (s) => s.gain, set: (_s, v) => ({ gain: v }) }),
+        this.surfacePicker(id),
+        this.field<Screen>(id, { label: 'Gain', kind: 'num', min: 0.05, max: 10, step: 0.1, title: 'Screen gain on the projection axis. 1.0 is a matte white surface. Use the maker\'s figure if you have it.', get: (s) => s.gain, set: (_s, v) => ({ gain: v }) }),
         ...this.poseFields(id, { yLabel: 'Bottom edge' }),
       );
     } else if (it.type === 'box') {

@@ -66,3 +66,17 @@ describe('saving and sharing', () => {
     expect(pa.fractions.target + pa.fractions.shadow).toBeGreaterThan(0.999);
   });
 });
+
+import { SURFACE_PRESETS } from '../src/data/surfaces';
+
+describe('surface gain presets', () => {
+  it('are plausible, named and sourced', () => {
+    expect(SURFACE_PRESETS[0]).toMatchObject({ name: 'Matte white screen', gain: 1 });
+    for (const p of SURFACE_PRESETS) {
+      expect(p.gain).toBeGreaterThanOrEqual(0.3);
+      expect(p.gain).toBeLessThanOrEqual(3);
+      expect(p.source).toMatch(/^https:\/\//);
+      expect(p.name.length).toBeGreaterThan(3);
+    }
+  });
+});
