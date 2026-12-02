@@ -6,7 +6,8 @@ import { prepare, rayFloor, raySolid } from '../src/core/intersect';
 import * as optics from '../src/core/optics';
 import { aimAngles, basisFromMatrix, eulerFromMatrix, rotationMatrix } from '../src/core/pose';
 import { carryAlong, cloneItems } from '../src/core/group';
-import { Projector, Scene, makeBox, makeMeasure, makePerson, makeProjector, makeScreen, measureLengths, personShape } from '../src/core/types';
+import { buildMesh, rayMesh, registerMesh } from '../src/core/mesh';
+import { Projector, Scene, makeBox, makeMeasure, makeModel, makePerson, makeProjector, makeScreen, measureLengths, personShape } from '../src/core/types';
 import { decodeShare, encodeShare, sanitizeScene, sceneFromJson, sceneToJson } from '../src/core/serialize';
 import { fmtLen, fromDisplay, toDisplay } from '../src/core/units';
 import { DEG, v3 } from '../src/core/vec';
@@ -453,5 +454,79 @@ describe('projector images', () => {
   it('rejects anything that is not an image data URL', () => {
     const raw = { version: 1, items: [{ ...makeProjector(), image: 'javascript:alert(1)' }, { ...makeProjector(), image: 'data:text/html;base64,AAAA' }] };
     for (const it of sanitizeScene(raw).items) expect((it as Projector).image).toBeUndefined();
+  });
+});
+
+describe('imported meshes', () => {
+  /** A unit cube from 12 triangles, corner at the origin. */
+  const cube = () => {
+    const P = new Float32Array([0,0,0, 1,0,0, 1,1,0, 0,1,0, 0,0,1, 1,0,1, 1,1,1, 0,1,1]);
+    const I = new Uint32Array([0,1,2, 0,2,3, 4,6,5, 4,7,6, 0,4,5, 0,5,1, 3,2,6, 3,6,7, 0,3,7, 0,7,4, 1,5,6, 1,6,2]);
+    return { P, I };
+  };
+  it('finds the nearest triangle, matching a brute-force search on a big random mesh', () => {
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+    const n = 3000;
+    const P = new Float32Array(n * 9), I = new Uint32Array(n * 3);
+    for (let t = 0; t < n; t++) {
+      const c = [rnd() * 10 - 5, rnd() * 10 - 5, rnd() * 10 - 5];
+      for (let k = 0; k < 3; k++) for (let a = 0; a < 3; a++) P[t * 9 + k * 3 + a] = c[a] + rnd() - 0.5;
+      I.set([t * 3, t * 3 + 1, t * 3 + 2], t * 3);
+    }
+    const mesh = buildMesh(P.slice(), I.slice());
+    // One leaf per triangle is the brute-force reference.
+    for (let r = 0; r < 200; r++) {
+      const o = v3(rnd() * 20 - 10, rnd() * 20 - 10, 12);
+      const d = v3(rnd() - 0.5, rnd() - 0.5, -1);
+      let best = Infinity;
+      for (let t = 0; t < n; t++) {
+        const one = buildMesh(P.slice(t * 9, t * 9 + 9), new Uint32Array([0, 1, 2]));
+        const h = rayMesh(one, o, d);
+        if (h && h.t < best) best = h.t;
+      }
+      const h = rayMesh(mesh, o, d);
+      if (best === Infinity) expect(h).toBeNull();
+      else expect(h!.t).toBeCloseTo(best, 9);
+    }
+  });
+  it('lets a beam land on a scaled, turned model and be blocked by it', () => {
+    const { P, I } = cube();
+    registerMesh('cube', P, I);
+    const model = makeModel('cube', 'cube.glb', 'mesh', { scale: 2, yaw: 90, position: v3(3, 0, -4), size: v3(1, 1, 1) });
+    // Recentred to bottom-centre and doubled: spans x 2..4, y 0..2, z −5..−3.
+    const s = prepare(model);
+    const top = raySolid(s, v3(3, 10, -4), v3(0, -1, 0))!;
+    expect(top.t).toBeCloseTo(8, 6);
+    expect(Math.abs(top.normal.y)).toBeCloseTo(1, 6);
+    const side = raySolid(s, v3(3, 1, 5), v3(0, 0, -1))!;
+    expect(side.t).toBeCloseTo(8, 6);
+    expect(raySolid(s, v3(4.2, 1, 5), v3(0, 0, -1))).toBeNull();
+
+    const screen = makeScreen({ width: 4, height: 2.25, position: v3(0, 0.5, -6) });
+    const prj = makeProjector({ position: v3(0, 1.6, 2), throwRatio: 2, resX: 1920, resY: 1080 });
+    const blocker = makeModel('cube', 'cube.glb', 'mesh', { isTarget: false, position: v3(0, 0.8, -2), size: v3(1, 1, 1) });
+    const clear = analyzeScene(scene(prj, screen), fine).projectors[prj.id];
+    const blocked = analyzeScene(scene(prj, screen, blocker), fine).projectors[prj.id];
+    expect(clear.fractions.shadow).toBe(0);
+    expect(blocked.fractions.shadow).toBeGreaterThan(0.05);
+    expect(blocked.blockers[0].id).toBe(blocker.id);
+    // As a projection target the same model takes the light instead of shadowing.
+    const target = analyzeScene(scene(prj, screen, { ...blocker, isTarget: true }), fine).projectors[prj.id];
+    expect(target.fractions.shadow).toBe(0);
+    expect(target.landing[blocker.id]).toBeGreaterThan(0.05);
+  });
+  it('is ignored until its file has loaded, and splats never block', () => {
+    const s = prepare(makeModel('missing', 'x.glb', 'mesh'));
+    expect(raySolid(s, v3(0, 10, 0), v3(0, -1, 0))).toBeNull();
+    const splat = prepare(makeModel('cube', 'x.ply', 'splat'));
+    expect(raySolid(splat, v3(0, 10, 0), v3(0, -1, 0))).toBeNull();
+  });
+  it('keeps models in a saved layout and leaves them out of share links', () => {
+    const m = makeModel('ast-1', 'room.glb', 'mesh', { scale: 0.5, zUp: true });
+    const sc = scene(m);
+    const back = sceneFromJson(sceneToJson(sc)).items[0];
+    expect(back).toMatchObject({ type: 'model', assetId: 'ast-1', scale: 0.5, zUp: true, kind: 'mesh' });
+    expect(decodeShare(encodeShare(sc)).items).toHaveLength(0);
   });
 });

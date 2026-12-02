@@ -94,7 +94,30 @@ export interface Measure extends Base {
   delta: Vec3;
 }
 
-export type Item = Projector | Screen | Box | Person | Plot | Measure;
+/**
+ * An imported 3D file: a mesh (a scanned room, a set piece, a person) or a Gaussian splat.
+ * The file itself is kept outside the layout and found by `assetId`. `position` is the centre
+ * of the bottom of a mesh's bounds, or the origin of a splat.
+ *
+ * Meshes take part in the light maths. Splats are a picture only: they have no surfaces, so
+ * beams pass straight through them.
+ */
+export interface Model extends Base {
+  type: 'model';
+  assetId: string;
+  fileName: string;
+  kind: 'mesh' | 'splat';
+  /** Metres per unit of the file. */
+  scale: number;
+  /** The file was authored with Z up, so it is stood upright on import. */
+  zUp: boolean;
+  /** true = something you intend to project onto, false = obstruction. */
+  isTarget: boolean;
+  /** Size of the file's bounds in its own units (width, height, depth), for the stand-in box. */
+  size: Vec3;
+}
+
+export type Item = Projector | Screen | Box | Person | Plot | Measure | Model;
 export type ItemType = Item['type'];
 
 export interface Scene {
@@ -206,6 +229,13 @@ export function makeMeasure(over: Partial<Measure> = {}): Measure {
 export function measureLengths(m: Measure) {
   const { x, y, z } = m.delta;
   return { length: Math.hypot(x, y, z), horizontal: Math.hypot(x, z), rise: y };
+}
+
+export function makeModel(assetId: string, fileName: string, kind: Model['kind'], over: Partial<Model> = {}): Model {
+  return {
+    ...base('mdl', 'Model'), type: 'model', assetId, fileName, kind,
+    scale: 1, zUp: false, isTarget: kind === 'mesh', size: { x: 1, y: 1, z: 1 }, ...over,
+  };
 }
 
 export function makePerson(over: Partial<Person> = {}): Person {

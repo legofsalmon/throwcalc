@@ -1,5 +1,5 @@
 import {
-  BoxKind, BOX_PRESETS, Item, Scene, makeBox, makeMeasure, makePerson, makePlot, makeProjector, makeScreen,
+  BoxKind, BOX_PRESETS, Item, Scene, makeBox, makeMeasure, makeModel, makePerson, makePlot, makeProjector, makeScreen,
 } from './types';
 import { clamp } from './vec';
 
@@ -67,6 +67,17 @@ function sanitizeItem(raw: any): Item | null {
       return withId({ ...makePerson(), height: num(raw.height, 1.75, 0.5, 2.5) });
     case 'measure':
       return withId({ ...makeMeasure(), delta: { x: num(raw.delta?.x, 1), y: num(raw.delta?.y, 0), z: num(raw.delta?.z, 0) } });
+    case 'model': {
+      if (typeof raw.assetId !== 'string' || !/^[\w-]{1,64}$/.test(raw.assetId)) return null;
+      const kind = raw.kind === 'splat' ? 'splat' : 'mesh';
+      return withId({
+        ...makeModel(raw.assetId, str(raw.fileName, 'model', 120), kind),
+        scale: num(raw.scale, 1, 1e-4, 1e4),
+        zUp: bool(raw.zUp, false),
+        isTarget: kind === 'mesh' && bool(raw.isTarget, true),
+        size: { x: num(raw.size?.x, 1, 0, 1e5), y: num(raw.size?.y, 1, 0, 1e5), z: num(raw.size?.z, 1, 0, 1e5) },
+      });
+    }
     case 'plot': {
       if (typeof raw.image !== 'string' || !/^data:image\/(png|jpeg|webp);base64,/.test(raw.image)) return null;
       const d = makePlot(raw.image, Math.round(num(raw.pxWidth, 1, 1, 20000)), Math.round(num(raw.pxHeight, 1, 1, 20000)));
@@ -94,12 +105,12 @@ export const sceneFromJson = (json: string): Scene => sanitizeScene(JSON.parse(j
 
 const round = (n: number) => Math.round(n * 1e5) / 1e5;
 
-/** Compact, URL-safe encoding for share links. Plot and projector images are
- *  left out — they are far too large for a URL. */
+/** Compact, URL-safe encoding for share links. Plots, imported models and
+ *  projector images are left out — they are far too large for a URL. */
 export function encodeShare(scene: Scene): string {
   const slim = {
     ...scene,
-    items: scene.items.filter((i) => i.type !== 'plot').map((i) => (i.type === 'projector' && i.image ? { ...i, image: undefined } : i)),
+    items: scene.items.filter((i) => i.type !== 'plot' && i.type !== 'model').map((i) => (i.type === 'projector' && i.image ? { ...i, image: undefined } : i)),
   };
   const json = JSON.stringify(slim, (_k, v) => (typeof v === 'number' ? round(v) : v));
   const bytes = new TextEncoder().encode(json);

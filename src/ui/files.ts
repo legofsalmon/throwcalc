@@ -124,3 +124,27 @@ export async function loadAutosave(): Promise<string | null> {
     return null;
   }
 }
+
+// ── Small key/value helpers on the same database (used for imported 3D files) ──
+
+async function withStore<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
+  try {
+    const db = await open();
+    const value = await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(STORE, mode);
+      const req = run(tx.objectStore(STORE));
+      tx.oncomplete = () => resolve(req.result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+export const idbGet = (key: string): Promise<unknown> => withStore('readonly', (s) => s.get(key));
+export const idbPut = async (key: string, value: unknown): Promise<boolean> => (await withStore('readwrite', (s) => s.put(value, key))) !== null;
+export const idbDelete = async (key: string): Promise<void> => { await withStore('readwrite', (s) => s.delete(key)); };
+export const idbKeys = async (): Promise<string[]> => ((await withStore('readonly', (s) => s.getAllKeys())) ?? []).filter((k): k is string => typeof k === 'string');

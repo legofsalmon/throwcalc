@@ -7,8 +7,8 @@ import { aimAngles, poseMatrix } from '../core/pose';
 import { SURFACE_PRESETS } from '../data/surfaces';
 import { decodeShare, encodeShare, sanitizeScene, sceneFromJson, sceneToJson } from '../core/serialize';
 import {
-  BOX_PRESETS, BoxKind, GENERIC_LENSES, Item, Measure, PROJECTOR_COLORS, Person, Plot, Projector, RESOLUTIONS, Scene, Screen,
-  aspectOf, makeBox, makeMeasure, makePerson, measureLengths, makePlot, makeProjector, makeScreen, personShape, plotHeight,
+  BOX_PRESETS, BoxKind, GENERIC_LENSES, Item, Measure, Model, PROJECTOR_COLORS, Person, Plot, Projector, RESOLUTIONS, Scene, Screen,
+  aspectOf, makeBox, makeMeasure, makeModel, makePerson, measureLengths, makePlot, makeProjector, makeScreen, personShape, plotHeight,
 } from '../core/types';
 import { Units, fmtArea, fmtDiagonalInches, fmtLen, fmtNum, fmtPct, fmtSmall, fromDisplay, toDisplay } from '../core/units';
 import { DEG, add, dist, mulMV, sub, scale as vscale, v3 } from '../core/vec';
@@ -16,6 +16,8 @@ import { LIBRARY, findLens, findModel } from '../data/library';
 import { Store } from '../state/store';
 import { GizmoMode, ViewName, Viewport } from '../view/viewport';
 import { MenuEntry, ask, contextMenu, h, toast } from './dom';
+import { IMPORT_ACCEPT, exportAssets, importAssets, loadMesh, persistAssets, readAssetFile } from '../view/assets';
+import { meshOf } from '../core/mesh';
 import { download, loadAutosave, loadPlotFile, loadProjectorImage, pickFile, saveAutosave } from './files';
 
 type FieldKind = 'len' | 'deg' | 'pct' | 'num';
@@ -33,7 +35,7 @@ interface FieldSpec<T extends Item> {
   title?: string;
 }
 
-const ICONS: Record<Item['type'], string> = { projector: '◉', screen: '▭', box: '◼', person: '☻', plot: '▦', measure: '↔' };
+const ICONS: Record<Item['type'], string> = { projector: '◉', screen: '▭', box: '◼', person: '☻', plot: '▦', measure: '↔', model: '⬢' };
 
 export class App {
   private store: Store;
@@ -65,7 +67,16 @@ export class App {
       console.error(e);
     }
     if (this.view) this.view.onContext = (id, x, y) => this.openContextMenu(id, x, y);
-    this.store.onCommit = (s) => void saveAutosave(sceneToJson(s));
+    this.store.onCommit = (s) => {
+      void saveAutosave(sceneToJson(s));
+      void persistAssets(new Set(s.items.flatMap((i) => (i.type === 'model' ? [i.assetId] : []))));
+    };
+    if (this.view) this.view.onAsset = (error) => {
+      if (error) toast(error, 'error');
+      // A mesh that has just loaded changes where light lands, so work it out again.
+      this.analysedScene = null;
+      this.refresh();
+    };
     this.store.subscribe(() => this.refresh());
     this.buildTopbar();
     this.bindKeys();
@@ -149,13 +160,15 @@ export class App {
 
     const setItems: [string, () => void][] = (Object.keys(BOX_PRESETS) as BoxKind[]).map((k) => [BOX_PRESETS[k].name, () => this.addBox(k)]);
     setItems.push(['Person', () => this.store.add(makePerson({ name: this.uniqueName('Person'), position: v3(1, 0, 1) }))]);
+    // A scanned space, set piece or person (.glb, .obj, .ply, .stl), or a Gaussian splat as a backdrop.
+    setItems.push(['Import 3D model or splat…', () => void this.addModel()]);
 
     this.topbar.append(
       h('div', { class: 'brand' }, h('span', { class: 'logo' }, '◉'), 'Throw Calc'),
       h('div', { class: 'group' },
         btn('addProjector', '+ Projector', 'Add a projector', () => this.addProjector(), 'primary'),
         btn('addScreen', '+ Screen', 'Add a projection screen', () => this.addScreen()),
-        menu('+ Set', 'Add walls, truss, risers, speakers, people', setItems),
+        menu('+ Set', 'Add walls, truss, risers, speakers, people, or import a 3D model or Gaussian splat', setItems),
         btn('addPlot', '+ Plot', 'Upload a stage or lighting plot (image or PDF) as a scaled underlay', () => void this.addPlot()),
         btn('addMeasure', '+ Measure', 'Measure between two points and leave the dimension on the model (M). Clicks snap to corners.', () => void this.addMeasure()),
       ),
@@ -182,7 +195,7 @@ export class App {
           ['New empty layout', () => this.store.load({ version: 1, name: 'Untitled layout', units: this.units, items: [] })],
           ['Load demo stage', () => this.store.load({ ...demoScene(), units: this.units })],
           ['Open layout file…', () => void this.openFile()],
-          ['Save layout file', () => download(`${slug(this.store.scene.name)}.throwcalc.json`, sceneToJson(this.store.scene, true))],
+          ['Save layout file', () => void this.saveFile()],
           ['Save picture (PNG)', () => this.savePicture()],
           ['Save report (text)', () => download(`${slug(this.store.scene.name)}-report.txt`, this.reportText(), 'text/plain')],
         ]),
@@ -390,18 +403,82 @@ export class App {
     const file = await pickFile('.json,application/json');
     if (!file) return;
     try {
-      this.store.load(sceneFromJson(await file.text()));
+      const raw = JSON.parse(await file.text());
+      await importAssets(raw?.assets);
+      this.store.load(sanitizeScene(raw));
       toast('Layout opened.');
     } catch {
       toast('That file is not a Throw Calc layout.', 'error');
     }
   }
 
+  /** Save the layout, with any imported 3D files inside it so it opens on another device. */
+  private async saveFile() {
+    const scene = this.store.scene;
+    const name = `${slug(scene.name)}.throwcalc.json`;
+    const ids = scene.items.flatMap((i) => (i.type === 'model' ? [i.assetId] : []));
+    if (!ids.length) return download(name, sceneToJson(scene, true));
+    const assets = await exportAssets(ids);
+    if (!assets) toast('The imported 3D files are too big to put in the layout file, so it was saved without them. Import them again after opening it.', 'error');
+    download(name, new Blob([JSON.stringify({ ...scene, ...(assets ? { assets } : {}) })], { type: 'application/json' }));
+  }
+
+  /** Import a 3D model or a Gaussian splat. */
+  private async addModel() {
+    const file = await pickFile(IMPORT_ACCEPT);
+    if (!file) return;
+    try {
+      const asset = await readAssetFile(file);
+      const name = this.uniqueName(file.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'Model');
+      if (asset.kind === 'splat') {
+        this.store.add(makeModel(asset.id, asset.name, 'splat', { name }));
+        toast('Splat added as a backdrop. Beams pass through it, so import a mesh of the space too if you need to check light on its surfaces.');
+        return;
+      }
+      toast('Reading the model…');
+      const parsed = await loadMesh(asset.id);
+      const m = meshOf(asset.id, false)!;
+      const size = { x: m.max.x - m.min.x, y: m.max.y - m.min.y, z: m.max.z - m.min.z };
+      const big = Math.max(size.x, size.y, size.z);
+      // Nothing on a stage is hundreds of metres across, so a file that big is in millimetres (or centimetres).
+      const scale = big > 200 ? (big * 0.001 < 0.5 ? 0.01 : 0.001) : 1;
+      this.store.add(makeModel(asset.id, asset.name, 'mesh', { name, size, scale, isTarget: parsed.triangles > 0 }));
+      const dims = `${fmtLen(size.x * scale, this.units)} × ${fmtLen(size.y * scale, this.units)} × ${fmtLen(size.z * scale, this.units)}`;
+      toast(parsed.triangles
+        ? `Model added: ${dims}.` + (scale !== 1 ? ` The file looks like it is in ${scale === 0.001 ? 'millimetres' : 'centimetres'}, so it was scaled to match. Change Scale in the panel if that is wrong.` : big < 0.05 ? ' That looks very small. Set the scale in the panel.' : '')
+        : 'Point cloud added. It has no surfaces, so beams pass through it.');
+    } catch (e) {
+      toast(e instanceof Error && e.message ? e.message : 'That file could not be read.', 'error');
+    }
+  }
+
+  /** Scale an imported model from two clicked points a known distance apart. */
+  private async calibrateModel(id: string) {
+    if (!this.view) return;
+    this.showBanner('Set size: click the first of two points on the model you know the distance between.');
+    const a = await this.view.pickPoint(undefined, { snap: false, mark: true });
+    if (!a) return this.endPick();
+    this.showBanner('Now click the second point.');
+    const b = await this.view.pickPoint(undefined, { snap: false, mark: true });
+    if (!b) return this.endPick();
+    const measured = dist(a, b);
+    const ans = await ask('Real distance', `Distance between the two points (${this.units}):`, '', 'For example the width of a doorway or the height of the person.');
+    const real = fromDisplay(Number(ans), this.units);
+    const m = this.store.item(id) as Model | null;
+    if (ans !== null && m && real > 0 && measured > 1e-6) {
+      const k = real / measured;
+      // Scale about the first point so it stays where it is.
+      this.store.patch(id, { scale: m.scale * k, position: add(a, vscale(sub(m.position, a), k)) } as Partial<Item>, true, true);
+      toast(`Model scaled by ${fmtNum(k, 3)}.`);
+    } else if (ans !== null) toast('That distance could not be used.', 'error');
+    this.endPick();
+  }
+
   private async share() {
     const url = `${location.origin}${location.pathname}#l=${encodeShare(this.store.scene)}`;
     history.replaceState(null, '', url);
-    const hasPlots = this.store.scene.items.some((i) => i.type === 'plot');
-    const note = hasPlots ? ' Uploaded plots are too big for a link — use File › Save layout file to include them.' : '';
+    const hasFiles = this.store.scene.items.some((i) => i.type === 'plot' || i.type === 'model' || (i.type === 'projector' && i.image));
+    const note = hasFiles ? ' Uploaded plots, images and 3D models are too big for a link. Use File › Save layout file to include them.' : '';
     try {
       await navigator.clipboard.writeText(url);
       toast('Link copied.' + note);
@@ -663,6 +740,38 @@ export class App {
         h('h4', {}, 'Second point'),
         h('div', { class: 'grid3' }, end('x', 'X'), end('y', 'Height'), end('z', 'Z')),
         h('div', { class: 'buttons' }, h('button', { class: 'primary', title: 'Click two new points for this measurement', onclick: () => void this.addMeasure(id) }, 'Pick points again')),
+      );
+    } else if (it.type === 'model') {
+      const info = h('p', { class: 'hint' });
+      this.syncers.push(() => {
+        const m = this.store.item(id) as Model | null;
+        if (!m) return;
+        const mesh = m.kind === 'mesh' ? meshOf(m.assetId, m.zUp) : null;
+        const tris = mesh ? mesh.indices.length / 3 : 0;
+        info.textContent = m.kind === 'splat'
+          ? `${m.fileName}. A splat is a backdrop only: it has no surfaces, so beams pass through it and it is left out of the checks. Import a mesh of the same space to check light on it.`
+          : !mesh ? `${m.fileName}. The file is not loaded on this device. Import it again to see it.`
+          : tris ? `${m.fileName}, ${fmtNum(tris)} triangles. Beams land on it and are blocked by it.`
+          : `${m.fileName}. A point cloud has no surfaces, so beams pass through it.`;
+      });
+      const isMesh = it.kind === 'mesh';
+      body.push(
+        info,
+        h('div', { class: 'grid2' },
+          this.field<Model>(id, { label: 'Scale', kind: 'num', min: 0.0001, max: 10000, step: 0.1, title: 'Metres per unit of the file. Use 0.001 for a file in millimetres, 0.0254 for inches.', get: (m) => m.scale, set: (_m, v) => ({ scale: v }) }),
+          isMesh ? this.field<Model>(id, { label: 'Height', kind: 'len', min: 0.001, title: 'Overall height. Changing it rescales the whole model.', get: (m) => m.size.y * m.scale, set: (m, v) => (m.size.y > 0 ? { scale: v / m.size.y } : {}) }) : null,
+        ),
+        h('div', { class: 'buttons' },
+          isMesh ? h('button', { class: 'primary', title: 'Click two points a known distance apart and type the real distance', onclick: () => void this.calibrateModel(id) }, 'Set size from two points') : null,
+          h('button', { title: 'Turn it the other way up', onclick: () => { const m = this.store.item(id) as Model; this.store.patch(id, { roll: Math.abs(m.roll) > 90 ? 0 : 180 }); } }, 'Flip upside down'),
+        ),
+        this.check<Model>(id, 'Z is up in this file (stand it upright)', (m) => m.zUp, (v) => {
+          const m = this.store.item(id) as Model;
+          const mesh = m.kind === 'mesh' ? meshOf(m.assetId, v) : null;
+          return { zUp: v, ...(mesh ? { size: { x: mesh.max.x - mesh.min.x, y: mesh.max.y - mesh.min.y, z: mesh.max.z - mesh.min.z } } : {}) };
+        }),
+        isMesh ? this.check<Model>(id, 'Projection target (something you mean to project onto)', (m) => m.isTarget, (v) => ({ isTarget: v })) : null,
+        ...this.poseFields(id, { yLabel: isMesh ? 'Base height' : 'Height' }),
       );
     } else if (it.type === 'plot') {
       body.push(
@@ -1133,7 +1242,7 @@ const CLIPBOARD_KEY = 'throwcalc-clipboard';
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'layout';
 const ratioText = (min: number, max: number) => (Math.abs(max - min) < 1e-9 ? `${min}:1 fixed` : `${min}–${max}:1`);
 const typeLabel = (it: Item) =>
-  it.type === 'box' ? BOX_PRESETS[it.kind].name : it.type === 'plot' ? 'Stage / lighting plot' : it.type === 'measure' ? 'Measurement' : it.type[0].toUpperCase() + it.type.slice(1);
+  it.type === 'box' ? BOX_PRESETS[it.kind].name : it.type === 'plot' ? 'Stage / lighting plot' : it.type === 'measure' ? 'Measurement' : it.type === 'model' ? (it.kind === 'splat' ? 'Gaussian splat' : '3D model') : it.type[0].toUpperCase() + it.type.slice(1);
 
 /** Changes needed when a different lens is fitted: range, limits, and a throw ratio pulled into range. */
 function lensPatch(p: Projector, lensId: string, min: number, max: number, shiftV?: number, shiftH?: number): Partial<Projector> {
