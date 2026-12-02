@@ -132,6 +132,7 @@ export function boxModel(b: Box): Model {
   let objects: THREE.Object3D[];
   if (b.kind === 'truss') objects = truss(w, h, d, color);
   else if (b.kind === 'speaker') objects = speaker(w, h, d, color);
+  else if (b.kind === 'monitor') objects = monitor(w, h, d, color);
   else if (b.kind === 'riser') objects = riser(w, h, d, color);
   else {
     const geo = box(w, h, d, 0, h / 2, 0);
@@ -212,6 +213,50 @@ function speaker(w: number, h: number, d: number, color: THREE.ColorRepresentati
     mesh(merge(cabs), std(color, 0.75, 0.05)),
     mesh(merge(grilles), std(0x0a0b0d, 0.6, 0.6), false),
     mesh(merge(drivers), std(0x23262c, 0.45, 0.5), false),
+  ];
+}
+
+/**
+ * Floor monitor wedge. Un-rotated, the angled grille points up and upstage (−Z), towards a performer
+ * standing behind it. It is hit-tested as its full bounding box, which is slightly generous.
+ */
+function monitor(w: number, h: number, d: number, color: THREE.ColorRepresentation): THREE.Object3D[] {
+  // Side profile (z, y): front lip, angled baffle, short top, sloping back.
+  const A: [number, number] = [-d / 2, h * 0.22], B: [number, number] = [d * 0.12, h];
+  const profile = new THREE.Shape();
+  profile.moveTo(-d / 2, 0);
+  profile.lineTo(A[0], A[1]);
+  profile.lineTo(B[0], B[1]);
+  profile.lineTo(d * 0.3, h);
+  profile.lineTo(d / 2, h * 0.35);
+  profile.lineTo(d / 2, 0);
+  profile.closePath();
+  // Shape x becomes z; the extrusion runs along x.
+  const cab = new THREE.ExtrudeGeometry(profile, { depth: w, bevelEnabled: false }).rotateY(-Math.PI / 2).translate(w / 2, 0, 0);
+
+  // Everything on the baffle is built flat (x across, y up the slope, +z into the cabinet) and then laid onto it.
+  const vy = B[1] - A[1], vz = B[0] - A[0];
+  const len = Math.hypot(vy, vz);
+  const onBaffle = new THREE.Matrix4().makeRotationX(Math.atan2(vz, vy)).setPosition(0, (A[1] + B[1]) / 2, (A[0] + B[0]) / 2);
+  const inset = Math.min(0.03, w * 0.06, len * 0.08);
+  const gw = w - 2 * inset, gl = len - 2 * inset;
+  const grille = box(gw, gl, 0.004, 0, 0, -0.002).applyMatrix4(onBaffle);
+  const r = Math.min(gl * 0.42, gw * 0.3);
+  const parts: THREE.BufferGeometry[] = [
+    new THREE.TorusGeometry(r, r * 0.09, 8, 32).translate(-gw / 2 + r * 1.15, 0, -0.005),
+    new THREE.CylinderGeometry(r * 0.3, r * 0.3, 0.004, 24).rotateX(Math.PI / 2).translate(-gw / 2 + r * 1.15, 0, -0.006),
+  ];
+  const hornW = gw - r * 2.3 - inset;
+  if (hornW > 0.04) parts.push(box(hornW * 0.8, Math.min(gl * 0.4, hornW), 0.006, gw / 2 - hornW / 2 - inset * 0.3, 0, -0.005));
+  const drivers = merge(parts).applyMatrix4(onBaffle);
+
+  const outline = edges(cab, 0.5);
+  (outline.material as THREE.LineBasicMaterial).color.set(0x8b93a1);
+  return [
+    outline,
+    mesh(cab, std(color, 0.75, 0.05)),
+    mesh(grille, std(0x0a0b0d, 0.6, 0.6), false),
+    mesh(drivers, std(0x23262c, 0.45, 0.5), false),
   ];
 }
 

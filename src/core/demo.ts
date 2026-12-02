@@ -18,6 +18,7 @@ export function demoScene(): Scene {
       makeBox('truss', { name: 'Front truss', position: { x: 0, y: 4.45, z: 3.9 }, width: 9 }),
       makeBox('speaker', { name: 'PA left', position: { x: -4.6, y: 0, z: 0.2 } }),
       makeBox('speaker', { name: 'PA right', position: { x: 4.6, y: 0, z: 0.2 } }),
+      makeBox('monitor', { name: 'Monitor wedge', position: { x: 0.8, y: 0.6, z: -2.3 } }),
       makePerson({ name: 'Performer', position: { x: 0.8, y: 0.6, z: -3.5 } }),
       makePerson({ name: 'Audience member', position: { x: -1.5, y: 0, z: 7 } }),
     ],

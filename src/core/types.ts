@@ -42,7 +42,7 @@ export interface Screen extends Base {
   gain: number;
 }
 
-export type BoxKind = 'wall' | 'truss' | 'riser' | 'speaker' | 'box';
+export type BoxKind = 'wall' | 'truss' | 'riser' | 'speaker' | 'monitor' | 'box';
 
 /** Box-shaped set piece. `position` is the centre of its base. */
 export interface Box extends Base {
@@ -159,6 +159,7 @@ export const BOX_PRESETS: Record<BoxKind, { name: string; width: number; height:
   truss: { name: 'Truss', width: 8, height: 0.29, depth: 0.29, color: '#c0c6d0' },
   riser: { name: 'Riser', width: 2, height: 0.4, depth: 1, color: '#3f3f46' },
   speaker: { name: 'Speaker stack', width: 0.7, height: 1.8, depth: 0.7, color: '#1f2937' },
+  monitor: { name: 'Stage monitor', width: 0.6, height: 0.36, depth: 0.5, color: '#1f2937' },
   box: { name: 'Set piece', width: 1, height: 1, depth: 1, color: '#8d6e63' },
 };
 
