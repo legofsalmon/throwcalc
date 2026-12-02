@@ -533,3 +533,41 @@ describe('imported meshes', () => {
     expect((await decodeShare(await encodeShare(sc))).items).toHaveLength(0);
   });
 });
+
+describe('ambient light', () => {
+  const screen = makeScreen({ width: 4, height: 2.25, position: v3(0, 0.5, -6), gain: 1 });
+  const prj = makeProjector({ position: v3(0, 1.625, 0), throwRatio: 1.5, resX: 1920, resY: 1080, lumens: 9000 });
+  it('contrast is image white over image black, and gain cancels', () => {
+    expect(optics.contrastRatio(900, 100)).toBeCloseTo(10, 12);
+    expect(optics.contrastRatio(900, 0)).toBe(Infinity);
+    expect(optics.luxForContrast(15, 50)).toBeCloseTo(700, 12);
+    // 9000 lm on 4 × 2.25 m is 1000 lux; in 50 lux of ambient that is 21:1 on any surface.
+    for (const gain of [1, 0.4]) {
+      const sa = analyzeScene({ ...scene(prj, { ...screen, gain }), ambientLux: 50 }, fine).screens[screen.id];
+      expect(sa.lux).toBeGreaterThan(960);
+      expect(sa.lux).toBeLessThan(1040);
+      expect(sa.contrast).toBeCloseTo((sa.lux + 50) / 50, 9);
+      expect(sa.ambientNits).toBeCloseTo((50 * gain) / Math.PI, 9);
+    }
+  });
+  it('adds a screen\'s own extra light and warns when the image washes out', () => {
+    const dark = analyzeScene(scene(prj, screen), fine);
+    expect(dark.screens[screen.id].contrast).toBe(Infinity);
+    expect(dark.warnings.filter((w) => w.itemId === screen.id)).toHaveLength(0);
+    const lit = analyzeScene({ ...scene(prj, { ...screen, extraLux: 150 }), ambientLux: 50 }, fine);
+    expect(lit.screens[screen.id].ambientLux).toBe(200);
+    expect(lit.warnings.find((w) => w.itemId === screen.id)?.level).toBe('error');
+    const dim = analyzeScene({ ...scene(prj, screen), ambientLux: 100 }, fine);
+    expect(dim.warnings.find((w) => w.itemId === screen.id)?.level).toBe('warn');
+  });
+  it('is saved with the layout and share links', async () => {
+    const sc = { ...scene(prj, { ...screen, extraLux: 30 }), ambientLux: 15 };
+    const back = sceneFromJson(sceneToJson(sc));
+    expect(back.ambientLux).toBe(15);
+    expect((back.items[1] as typeof screen).extraLux).toBe(30);
+    const shared = await decodeShare(await encodeShare(sc));
+    expect(shared.ambientLux).toBe(15);
+    expect((shared.items[1] as typeof screen).extraLux).toBe(30);
+    expect(sceneFromJson(sceneToJson(scene(prj, screen)))).not.toHaveProperty('ambientLux');
+  });
+});

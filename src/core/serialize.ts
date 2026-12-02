@@ -51,7 +51,8 @@ function sanitizeItem(raw: any): Item | null {
     }
     case 'screen': {
       const d = makeScreen();
-      return withId({ ...d, width: num(raw.width, d.width, 0.05, 500), height: num(raw.height, d.height, 0.05, 500), gain: num(raw.gain, 1, 0.05, 10) });
+      const extraLux = num(raw.extraLux, 0, 0, 200000);
+      return withId({ ...d, width: num(raw.width, d.width, 0.05, 500), height: num(raw.height, d.height, 0.05, 500), gain: num(raw.gain, 1, 0.05, 10), ...(extraLux > 0 ? { extraLux } : {}) });
     }
     case 'box': {
       const kind: BoxKind = raw.kind in BOX_PRESETS ? raw.kind : 'box';
@@ -97,7 +98,8 @@ export function sanitizeScene(raw: any): Scene {
     seen.add(it.id);
     items.push(it);
   }
-  return { version: 1, name: str(raw.name, 'Untitled layout', 80), units: raw.units === 'ft' ? 'ft' : 'm', items };
+  const ambient = typeof raw.ambientLux === 'number' && Number.isFinite(raw.ambientLux) ? { ambientLux: clamp(raw.ambientLux, 0, 200000) } : {};
+  return { version: 1, name: str(raw.name, 'Untitled layout', 80), units: raw.units === 'ft' ? 'ft' : 'm', ...ambient, items };
 }
 
 export const sceneToJson = (scene: Scene, pretty = false): string => JSON.stringify(scene, null, pretty ? 2 : undefined);
@@ -134,7 +136,7 @@ export function slimScene(scene: Scene): Record<string, unknown> {
     }
     return o;
   });
-  return { name: scene.name, ...(scene.units === 'm' ? {} : { units: scene.units }), items: out };
+  return { name: scene.name, ...(scene.units === 'm' ? {} : { units: scene.units }), ...(scene.ambientLux === undefined ? {} : { ambientLux: scene.ambientLux }), items: out };
 }
 
 /** Text of a slimmed layout, as stored behind a short link. */

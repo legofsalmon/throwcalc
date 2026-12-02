@@ -49,6 +49,8 @@ export interface Screen extends Base {
   width: number;
   height: number;
   gain: number;
+  /** Extra light falling on this screen on top of the layout's ambient level, in lux (stage wash spill, a nearby lamp). */
+  extraLux?: number;
 }
 
 export type BoxKind = 'wall' | 'truss' | 'riser' | 'speaker' | 'monitor' | 'micstand' | 'micflowers' | 'box';
@@ -124,6 +126,8 @@ export interface Scene {
   version: 1;
   name: string;
   units: Units;
+  /** Ambient light on the projection surfaces in lux. Undefined = not being simulated. */
+  ambientLux?: number;
   items: Item[];
 }
 
