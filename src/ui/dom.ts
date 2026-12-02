@@ -26,6 +26,48 @@ export function toast(text: string, kind: 'ok' | 'error' = 'ok') {
   setTimeout(() => t.remove(), 4500);
 }
 
+export interface MenuEntry {
+  label: string;
+  hint?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  run: () => void;
+}
+
+/** Pop-up menu at a point on screen, kept inside the window. Closes on choice, outside press, Escape or scroll. */
+export function contextMenu(x: number, y: number, entries: (MenuEntry | 'sep')[]) {
+  document.querySelector('.context-menu')?.remove();
+  const pop = h('div', { class: 'menu-pop context-menu', role: 'menu' });
+  const close = () => {
+    pop.remove();
+    document.removeEventListener('pointerdown', outside, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('resize', close);
+    window.removeEventListener('blur', close);
+  };
+  const outside = (e: Event) => { if (!pop.contains(e.target as Node)) close(); };
+  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  for (const entry of entries) {
+    if (entry === 'sep') { pop.append(h('hr', {})); continue; }
+    pop.append(h('button', {
+      role: 'menuitem', class: entry.danger ? 'danger' : '', disabled: !!entry.disabled,
+      onclick: () => { close(); entry.run(); },
+    }, h('span', {}, entry.label), entry.hint ? h('kbd', {}, entry.hint) : null));
+  }
+  pop.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.body.append(pop);
+  const m = 8;
+  pop.style.left = `${Math.max(m, Math.min(x, window.innerWidth - pop.offsetWidth - m))}px`;
+  pop.style.top = `${Math.max(m, Math.min(y, window.innerHeight - pop.offsetHeight - m))}px`;
+  // Wait a tick so the press that opened the menu does not also close it.
+  setTimeout(() => {
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('resize', close);
+    window.addEventListener('blur', close);
+  }, 0);
+}
+
 /** A notice that stays until its button is pressed or it is dismissed. */
 export function notice(text: string, action: string, onAction: () => void) {
   const host = document.getElementById('toasts')!;

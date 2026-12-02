@@ -6,6 +6,8 @@ interface Base extends Pose {
   id: string;
   name: string;
   visible: boolean;
+  /** Items sharing a group id are selected, moved and turned together. */
+  groupId?: string;
 }
 
 /** `position` is the centre of the lens. */
@@ -43,7 +45,7 @@ export interface Screen extends Base {
   gain: number;
 }
 
-export type BoxKind = 'wall' | 'truss' | 'riser' | 'speaker' | 'monitor' | 'box';
+export type BoxKind = 'wall' | 'truss' | 'riser' | 'speaker' | 'monitor' | 'micstand' | 'micflowers' | 'box';
 
 /** Box-shaped set piece. `position` is the centre of its base. */
 export interface Box extends Base {
@@ -170,6 +172,8 @@ export const BOX_PRESETS: Record<BoxKind, { name: string; width: number; height:
   riser: { name: 'Riser', width: 2, height: 0.4, depth: 1, color: '#3f3f46' },
   speaker: { name: 'Speaker stack', width: 0.7, height: 1.8, depth: 0.7, color: '#1f2937' },
   monitor: { name: 'Stage monitor', width: 0.6, height: 0.36, depth: 0.5, color: '#1f2937' },
+  micstand: { name: 'Mic stand', width: 0.3, height: 1.5, depth: 0.3, color: '#1b1d21' },
+  micflowers: { name: 'Mic stand with flowers', width: 0.45, height: 1.55, depth: 0.45, color: '#1b1d21' },
   box: { name: 'Set piece', width: 1, height: 1, depth: 1, color: '#8d6e63' },
 };
 
