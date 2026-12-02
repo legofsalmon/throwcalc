@@ -120,11 +120,28 @@ export class App {
     const menu = (label: string, title: string, entries: [string, () => void][]) => {
       const pop = h('div', { class: 'menu-pop', hidden: true },
         entries.map(([text, fn]) => h('button', { onclick: () => { pop.hidden = true; fn(); } }, text)));
-      const b = h('button', { title, class: 'menu-btn', onclick: (e: Event) => { e.stopPropagation(); const was = pop.hidden; closeMenus(); pop.hidden = !was; } }, label, ' ▾');
-      return h('div', { class: 'menu' }, b, pop);
+      // The pop-up lives on <body> and is placed from the button's position, clamped
+      // so it always stays inside the window (the File menu sits at the right edge).
+      const open = () => {
+        pop.hidden = false;
+        const r = b.getBoundingClientRect();
+        const w = pop.offsetWidth, ph = pop.offsetHeight, m = 8;
+        const left = Math.max(m, Math.min(r.left, window.innerWidth - w - m));
+        const top = r.bottom + 4 + ph > window.innerHeight - m ? Math.max(m, r.top - 4 - ph) : r.bottom + 4;
+        pop.style.left = `${left}px`;
+        pop.style.top = `${top}px`;
+      };
+      const b: HTMLButtonElement = h('button', {
+        title, class: 'menu-btn', 'aria-haspopup': 'menu',
+        onclick: (e: Event) => { e.stopPropagation(); const was = pop.hidden; closeMenus(); if (was) open(); },
+      }, label, ' ▾');
+      document.body.append(pop);
+      return h('div', { class: 'menu' }, b);
     };
     const closeMenus = () => document.querySelectorAll<HTMLElement>('.menu-pop').forEach((m) => (m.hidden = true));
     document.addEventListener('click', closeMenus);
+    window.addEventListener('resize', closeMenus);
+    this.topbar.addEventListener('scroll', closeMenus);
 
     const setItems: [string, () => void][] = (Object.keys(BOX_PRESETS) as BoxKind[]).map((k) => [BOX_PRESETS[k].name, () => this.addBox(k)]);
     setItems.push(['Person', () => this.store.add(makePerson({ name: this.uniqueName('Person'), position: v3(1, 0, 1) }))]);

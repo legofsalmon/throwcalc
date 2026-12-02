@@ -43,7 +43,7 @@ a { color: var(--accent); }
 .group.right { margin-left: auto; }
 .menu { position: static; }
 .menu-pop {
-  position: fixed; z-index: 50; margin-top: 4px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
+  position: fixed; z-index: 50; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 4px; display: flex; flex-direction: column; min-width: 190px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
 }
 .menu-pop[hidden] { display: none; }
