@@ -6,8 +6,8 @@ import { aimAngles, poseMatrix } from '../core/pose';
 import { SURFACE_PRESETS } from '../data/surfaces';
 import { decodeShare, encodeShare, sceneFromJson, sceneToJson } from '../core/serialize';
 import {
-  BOX_PRESETS, BoxKind, GENERIC_LENSES, Item, PROJECTOR_COLORS, Person, Plot, Projector, RESOLUTIONS, Scene, Screen,
-  aspectOf, makeBox, makePerson, makePlot, makeProjector, makeScreen, newId, personShape, plotHeight,
+  BOX_PRESETS, BoxKind, GENERIC_LENSES, Item, Measure, PROJECTOR_COLORS, Person, Plot, Projector, RESOLUTIONS, Scene, Screen,
+  aspectOf, makeBox, makeMeasure, makePerson, measureLengths, makePlot, makeProjector, makeScreen, newId, personShape, plotHeight,
 } from '../core/types';
 import { Units, fmtArea, fmtDiagonalInches, fmtLen, fmtNum, fmtPct, fmtSmall, fromDisplay, toDisplay } from '../core/units';
 import { DEG, add, dist, mulMV, sub, scale as vscale, v3 } from '../core/vec';
@@ -32,7 +32,7 @@ interface FieldSpec<T extends Item> {
   title?: string;
 }
 
-const ICONS: Record<Item['type'], string> = { projector: '◉', screen: '▭', box: '◼', person: '☻', plot: '▦' };
+const ICONS: Record<Item['type'], string> = { projector: '◉', screen: '▭', box: '◼', person: '☻', plot: '▦', measure: '↔' };
 
 export class App {
   private store: Store;
@@ -154,6 +154,7 @@ export class App {
         btn('addScreen', '+ Screen', 'Add a projection screen', () => this.addScreen()),
         menu('+ Set', 'Add walls, truss, risers, speakers, people', setItems),
         btn('addPlot', '+ Plot', 'Upload a stage or lighting plot (image or PDF) as a scaled underlay', () => void this.addPlot()),
+        btn('addMeasure', '+ Measure', 'Measure between two points and leave the dimension on the model (M). Clicks snap to corners.', () => void this.addMeasure()),
       ),
       h('div', { class: 'group' },
         btn('translate', 'Move', 'Move the selected item (W)', () => this.setMode('translate')),
@@ -222,6 +223,7 @@ export class App {
       else if (e.key === 'Escape') { this.endPick(); this.store.select(null); }
       else if (e.key.toLowerCase() === 'w') this.setMode('translate');
       else if (e.key.toLowerCase() === 'e') this.setMode('rotate');
+      else if (e.key.toLowerCase() === 'm') void this.addMeasure();
     });
   }
 
@@ -252,6 +254,23 @@ export class App {
   private addBox(kind: BoxKind) {
     const y = kind === 'truss' ? 4.5 : 0;
     this.store.add(makeBox(kind, { name: this.uniqueName(BOX_PRESETS[kind].name), position: v3(2, y, 1) }));
+  }
+
+  /** Click two points; the dimension stays on the model as an item. With an id, re-picks that measurement. */
+  private async addMeasure(id?: string) {
+    if (!this.view) return;
+    const snapHint = 'Clicks snap to corners, screen centres, lenses and other measurements.';
+    this.showBanner(`Measure: click the first point. ${snapHint}`);
+    const a = await this.view.pickPoint(id, { snap: true, mark: true });
+    if (!a) return this.endPick();
+    this.showBanner('Now click the second point.');
+    const b = await this.view.pickPoint(id, { snap: true, mark: true });
+    if (!b) return this.endPick();
+    this.endPick();
+    const r = (n: number) => Math.round(n * 1e4) / 1e4;
+    const patch = { position: { x: r(a.x), y: r(a.y), z: r(a.z) }, delta: { x: r(b.x - a.x), y: r(b.y - a.y), z: r(b.z - a.z) } };
+    if (id && this.store.item(id)) this.store.patch(id, patch as Partial<Item>);
+    else this.store.add(makeMeasure({ name: this.uniqueName('Measurement'), ...patch }));
   }
 
   private async addPlot() {
@@ -438,7 +457,7 @@ export class App {
     return h('label', { class: 'check', title }, input, label);
   }
 
-  private poseFields(id: string, opts: { rot?: ('yaw' | 'pitch' | 'roll')[]; yLabel?: string } = {}): HTMLElement[] {
+  private poseFields(id: string, opts: { rot?: ('yaw' | 'pitch' | 'roll')[]; yLabel?: string; posTitle?: string } = {}): HTMLElement[] {
     const pos = (axis: 'x' | 'y' | 'z', label: string, title: string) =>
       this.field<Item>(id, { label, kind: 'len', title, get: (it) => it.position[axis], set: (it, v) => ({ position: { ...it.position, [axis]: v } }) });
     const rot = (key: 'yaw' | 'pitch' | 'roll', label: string, title: string, lim: number, range: number) =>
@@ -452,6 +471,8 @@ export class App {
       ),
     ];
     const rots = opts.rot ?? ['yaw', 'pitch', 'roll'];
+    if (opts.posTitle) out[0].textContent = opts.posTitle;
+    if (!rots.length) return out;
     const kind = this.store.item(id)?.type;
     const turn = (by: number) => () => {
       const it = this.store.item(id);
@@ -514,6 +535,28 @@ export class App {
         this.field<Person>(id, { label: 'Height', kind: 'len', min: 0.5, max: 2.5, get: (p) => p.height, set: (_p, v) => ({ height: v }) }),
         ...this.poseFields(id, { rot: ['yaw'], yLabel: 'Feet at' }),
         h('div', { class: 'buttons' }, h('button', { onclick: () => this.viewFrom(id) }, 'See what they see')),
+      );
+    } else if (it.type === 'measure') {
+      const readout = h('div', { class: 'measure-readout' });
+      this.syncers.push(() => {
+        const m = this.store.item(id) as Measure | null;
+        if (!m) return;
+        const l = measureLengths(m);
+        const row = (k: string, v: string) => h('div', { class: 'kv' }, h('span', {}, k), h('b', {}, v));
+        readout.replaceChildren(
+          row('Distance', fmtLen(l.length, this.units)),
+          row('Horizontal', fmtLen(l.horizontal, this.units)),
+          row('Height difference', fmtLen(l.rise, this.units)),
+        );
+      });
+      const end = (axis: 'x' | 'y' | 'z', label: string) =>
+        this.field<Measure>(id, { label, kind: 'len', get: (m) => m.position[axis] + m.delta[axis], set: (m, v) => ({ delta: { ...m.delta, [axis]: v - m.position[axis] } }) });
+      body.push(
+        readout,
+        ...this.poseFields(id, { rot: [], posTitle: 'First point (moving it moves the whole measurement)' }),
+        h('h4', {}, 'Second point'),
+        h('div', { class: 'grid3' }, end('x', 'X'), end('y', 'Height'), end('z', 'Z')),
+        h('div', { class: 'buttons' }, h('button', { class: 'primary', title: 'Click two new points for this measurement', onclick: () => void this.addMeasure(id) }, 'Pick points again')),
       );
     } else if (it.type === 'plot') {
       body.push(
@@ -901,6 +944,14 @@ export class App {
       L.push(`${it.name}: ${fmtLen(it.width, u)} × ${fmtLen(it.height, u)}, bottom edge at ${fmtLen(it.position.y, u)}, gain ${it.gain}`);
       if (sa) L.push(`  Lit ${fmtPct(sa.covered)}, overlap ${fmtPct(sa.overlap)}${sa.covered ? `, ${fmtNum(sa.lux)} lux combined` : ''}`);
     }
+    const measures = s.items.filter((i): i is Measure => i.type === 'measure' && i.visible);
+    if (measures.length) {
+      L.push('', 'Measurements');
+      for (const m of measures) {
+        const l = measureLengths(m);
+        L.push(`  ${m.name}: ${fmtLen(l.length, u)} (horizontal ${fmtLen(l.horizontal, u)}, height difference ${fmtLen(l.rise, u)})`);
+      }
+    }
     L.push('', 'Throw ratios carry a manufacturing tolerance (typically ±3–5%). Confirm critical distances with the manufacturer before rigging.');
     return L.join('\n');
   }
@@ -909,7 +960,7 @@ export class App {
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'layout';
 const ratioText = (min: number, max: number) => (Math.abs(max - min) < 1e-9 ? `${min}:1 fixed` : `${min}–${max}:1`);
 const typeLabel = (it: Item) =>
-  it.type === 'box' ? BOX_PRESETS[it.kind].name : it.type === 'plot' ? 'Stage / lighting plot' : it.type[0].toUpperCase() + it.type.slice(1);
+  it.type === 'box' ? BOX_PRESETS[it.kind].name : it.type === 'plot' ? 'Stage / lighting plot' : it.type === 'measure' ? 'Measurement' : it.type[0].toUpperCase() + it.type.slice(1);
 
 /** Changes needed when a different lens is fitted: range, limits, and a throw ratio pulled into range. */
 function lensPatch(p: Projector, lensId: string, min: number, max: number, shiftV?: number, shiftH?: number): Partial<Projector> {

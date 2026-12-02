@@ -1,3 +1,4 @@
+import type { Vec3 } from './vec';
 import type { Pose } from './pose';
 import type { Units } from './units';
 
@@ -76,7 +77,16 @@ export interface Plot extends Base {
   locked: boolean;
 }
 
-export type Item = Projector | Screen | Box | Person | Plot;
+/**
+ * A dimension line between two points. `position` is the first point and `delta` is the vector
+ * to the second, so moving the item moves the whole measurement. It is ignored by the light maths.
+ */
+export interface Measure extends Base {
+  type: 'measure';
+  delta: Vec3;
+}
+
+export type Item = Projector | Screen | Box | Person | Plot | Measure;
 export type ItemType = Item['type'];
 
 export interface Scene {
@@ -176,6 +186,16 @@ export function makeBox(kind: BoxKind, over: Partial<Box> = {}): Box {
     color: p.color,
     ...over,
   };
+}
+
+export function makeMeasure(over: Partial<Measure> = {}): Measure {
+  return { ...base('mea', 'Measurement'), type: 'measure', delta: { x: 1, y: 0, z: 0 }, ...over };
+}
+
+/** Length of a measurement, with its horizontal run and its rise. */
+export function measureLengths(m: Measure) {
+  const { x, y, z } = m.delta;
+  return { length: Math.hypot(x, y, z), horizontal: Math.hypot(x, z), rise: y };
 }
 
 export function makePerson(over: Partial<Person> = {}): Person {
