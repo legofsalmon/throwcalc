@@ -40,3 +40,14 @@ export const pixelPitch = (imageWidth: number, horizontalPixels: number): number
 const ONE_ARCMINUTE = Math.PI / 180 / 60;
 /** Viewing distance beyond which a 20/20 eye can no longer resolve single pixels. */
 export const pixelBlendDistance = (pitch: number): number => pitch / Math.tan(ONE_ARCMINUTE);
+
+/**
+ * Contrast ratio of a projected image in ambient light: image white (projector plus ambient)
+ * against image black (ambient alone). Both reflect off the same surface, so screen gain cancels.
+ * The projector's own black level is ignored; it only matters in a near-dark room.
+ */
+export const contrastRatio = (imageLux: number, ambientLux: number): number =>
+  ambientLux > 0 ? (imageLux + ambientLux) / ambientLux : Infinity;
+
+/** Projector illuminance needed on the surface to reach a contrast ratio in the given ambient light. */
+export const luxForContrast = (ratio: number, ambientLux: number): number => (ratio - 1) * ambientLux;

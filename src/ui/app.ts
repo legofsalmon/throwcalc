@@ -4,6 +4,7 @@ import { cloneItems } from '../core/group';
 import { FitMode, fitKeepingPosition, fitMovingProjector } from '../core/fit';
 import * as optics from '../core/optics';
 import { aimAngles, poseMatrix } from '../core/pose';
+import { AMBIENT_PRESETS, CONTRAST_SOURCE, contrastLevel } from '../data/ambient';
 import { SURFACE_PRESETS } from '../data/surfaces';
 import { decodeShare, encodeShare, sanitizeScene, sceneFromJson, sceneToJson, slimJson } from '../core/serialize';
 import {
@@ -713,7 +714,7 @@ export class App {
     this.syncers = [];
     const it = this.store.selected;
     if (!it) {
-      this.inspectorEl.replaceChildren(this.calculatorCard());
+      this.inspectorEl.replaceChildren(this.calculatorCard(), this.ambientCard());
       return;
     }
     const id = it.id;
@@ -730,6 +731,7 @@ export class App {
             h('button', { onclick: () => { const s = this.store.item(id) as Screen; this.store.patch(id, { height: s.width / a }); } }, label))),
         this.surfacePicker(id),
         this.field<Screen>(id, { label: 'Gain', kind: 'num', min: 0.05, max: 10, step: 0.1, title: 'Screen gain on the projection axis. 1.0 is a matte white surface. Use the maker\'s figure if you have it.', get: (s) => s.gain, set: (_s, v) => ({ gain: v }) }),
+        this.field<Screen>(id, { label: 'Extra light on this screen (lux)', kind: 'num', min: 0, max: 200000, step: 10, title: 'Light landing on this screen on top of the ambient level: spill from the stage wash, a street lamp, signage. Measure it with a lux meter at the screen, facing the audience, with the projector off.', get: (s) => s.extraLux ?? 0, set: (_s, v) => ({ extraLux: v > 0 ? v : undefined }) }),
         ...this.poseFields(id, { yLabel: 'Bottom edge' }),
       );
     } else if (it.type === 'box') {
@@ -1124,6 +1126,7 @@ export class App {
           row('Screen filled', fmtPct(ps.coverage), 'Share of the screen surface this projector lights'),
           row('Brightness', `${fmtNum(ps.lux)} lux`, 'Average illuminance on the lit part of the screen'),
           row('Luminance', `${fmtNum(ps.nits)} nits  (${fmtNum(ps.footLamberts, 1)} fL)`, `With a screen gain of ${(this.store.item(ps.screenId) as Screen).gain}. Excludes ambient light.`),
+          ...(a.screens[ps.screenId] ? this.contrastRows(a.screens[ps.screenId], row).slice(1) : []),
           row('Pixel size', fmtSmall(ps.pixelPitch, u), 'Size of one projected pixel on the screen'),
           row('Pixels blend beyond', fmtLen(optics.pixelBlendDistance(ps.pixelPitch), u), 'Closest viewing distance at which normal eyesight no longer picks out single pixels'),
           row('Off square', `${fmtNum(ps.angleH, 1)}° H, ${fmtNum(ps.angleV, 1)}° V`, 'Angle between the lens axis and square-on to the screen'),
@@ -1147,6 +1150,7 @@ export class App {
         row('Combined brightness', sa.covered ? `${fmtNum(sa.lux)} lux` : '–'),
         row('Combined luminance', sa.covered ? `${fmtNum(sa.nits)} nits  (${fmtNum(sa.footLamberts, 1)} fL)` : '–'),
       );
+      card.append(...this.contrastRows(sa, row), ...warn(a.warnings.filter((w) => w.itemId === it.id)));
       for (const pr of sa.pairs) {
         const wa = a.projectors[pr.a].screens[it.id].width;
         card.append(row(`${name(pr.a)} + ${name(pr.b)}`, `${fmtLen(pr.width, u)} overlap (${fmtPct(pr.width / wa)} of image width)`, 'Typical width of the zone both projectors light. Edge blends usually want 10–25%.'));
@@ -1169,6 +1173,72 @@ export class App {
       out.push(card);
     }
     this.resultsEl.replaceChildren(...out);
+  }
+
+  /** Rows describing how an image holds up against the ambient light on its screen. */
+  private contrastRows(sa: SceneAnalysis['screens'][string], row: (label: string, value: string, title?: string) => HTMLElement): HTMLElement[] {
+    const lux = (v: number) => (v < 10 ? fmtNum(v, 2) : fmtNum(v));
+    if (this.store.scene.ambientLux === undefined && !(sa.ambientLux > 0))
+      return [h('h4', {}, 'Against ambient light'), h('p', { class: 'hint' }, 'Set an ambient light level (deselect everything to find it) to see whether the image will hold up.')];
+    const out = [
+      h('h4', {}, 'Against ambient light'),
+      row('Ambient light on screen', `${lux(sa.ambientLux)} lux`, 'The layout\'s ambient level plus any extra light set on this screen'),
+    ];
+    if (Number.isNaN(sa.contrast)) return out;
+    if (!Number.isFinite(sa.contrast)) return [...out, row('Contrast', 'Dark room', 'With no ambient light, contrast is limited only by the projector itself')];
+    const level = contrastLevel(sa.contrast);
+    out.push(
+      row('Image black level', `${fmtNum(sa.ambientNits, sa.ambientNits < 10 ? 1 : 0)} nits`, 'How bright the screen is where the picture is black, from ambient light alone'),
+      row('Contrast', `${sa.contrast < 10 ? fmtNum(sa.contrast, 1) : fmtNum(sa.contrast)}:1`, 'Image white (projector plus ambient) against image black (ambient alone). Ignores the projector\'s own black level.'),
+      row('Verdict', level ? level.verdict : 'Washed out', 'Minimum contrast by use, from the AVIXA image system contrast ratio standard: 7:1 passive viewing, 15:1 basic, 50:1 analytical, 80:1 full motion video'),
+      row('Brightness needed for 15:1', `${lux(optics.luxForContrast(15, sa.ambientLux))} lux`, 'Projector light needed on the screen for text and slides to read well in this ambient light'),
+    );
+    return out;
+  }
+
+  /** Ambient light for the whole layout, shown when nothing is selected. */
+  private ambientCard(): HTMLElement {
+    const input = h('input', { type: 'number', min: '0', max: '200000', step: 'any', inputMode: 'decimal', placeholder: 'off', 'aria-label': 'Ambient light in lux' });
+    const sel = h('select', { 'aria-label': 'Typical ambient light' },
+      h('option', { value: 'off' }, 'Not simulated'), h('option', { value: '' }, 'Custom level'),
+      ...AMBIENT_PRESETS.map((p, i) => h('option', { value: String(i) }, `${p.name} (${p.lux} lux)`)));
+    const note = h('p', { class: 'hint' });
+    const set = (v: number | undefined) => this.store.update((s) => {
+      const { ambientLux: _old, ...rest } = s;
+      return v === undefined ? rest : { ...rest, ambientLux: v };
+    });
+    sel.addEventListener('change', () => {
+      if (sel.value === 'off') set(undefined);
+      else if (sel.value === '') set(this.store.scene.ambientLux ?? 50);
+      else set(AMBIENT_PRESETS[Number(sel.value)].lux);
+    });
+    input.addEventListener('change', () => {
+      const v = Number(input.value);
+      set(input.value.trim() === '' || !Number.isFinite(v) || v < 0 ? undefined : Math.min(v, 200000));
+    });
+    this.syncers.push(() => {
+      const amb = this.store.scene.ambientLux;
+      if (document.activeElement !== input) input.value = amb === undefined ? '' : String(amb);
+      if (document.activeElement !== sel) {
+        const chosen = AMBIENT_PRESETS[Number(sel.value)];
+        if (amb === undefined) sel.value = 'off';
+        else if (!(sel.value !== '' && sel.value !== 'off' && chosen && chosen.lux === amb)) {
+          const i = AMBIENT_PRESETS.findIndex((p) => p.lux === amb);
+          sel.value = i < 0 ? '' : String(i);
+        }
+      }
+      const p = sel.value === '' || sel.value === 'off' ? null : AMBIENT_PRESETS[Number(sel.value)];
+      note.replaceChildren(...(amb === undefined
+        ? ['Pick a level to see how each image holds up against the light around it. The 3D view dims or brightens to match and the picture washes out as contrast drops.']
+        : [p ? p.note + ' ' : '', 'Typical figures only: measure at the screen with a lux meter if you can. Contrast guidance is from the ',
+          h('a', { href: CONTRAST_SOURCE, target: '_blank', rel: 'noopener' }, 'AVIXA standard'), '. Add stage wash or lamp spill on each screen under “Extra light on this screen”.']));
+    });
+    return h('section', { class: 'card' },
+      h('h3', {}, 'Ambient light'),
+      h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Conditions'), sel),
+      h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Light level'), h('span', { class: 'num' }, input, h('span', { class: 'unit' }, 'lux'))),
+      note,
+    );
   }
 
   /** Stand-alone throw calculator shown when nothing is selected. */
@@ -1251,6 +1321,9 @@ export class App {
       const sa = a.screens[it.id];
       L.push(`${it.name}: ${fmtLen(it.width, u)} × ${fmtLen(it.height, u)}, bottom edge at ${fmtLen(it.position.y, u)}, gain ${it.gain}`);
       if (sa) L.push(`  Lit ${fmtPct(sa.covered)}, overlap ${fmtPct(sa.overlap)}${sa.covered ? `, ${fmtNum(sa.lux)} lux combined` : ''}`);
+      if (sa && sa.ambientLux > 0 && Number.isFinite(sa.contrast))
+        L.push(`  Ambient ${fmtNum(sa.ambientLux, sa.ambientLux < 10 ? 2 : 0)} lux: contrast ${fmtNum(sa.contrast, sa.contrast < 10 ? 1 : 0)}:1 (${contrastLevel(sa.contrast)?.verdict ?? 'washed out'})`);
+      for (const w of a.warnings.filter((x) => x.itemId === it.id)) L.push(`  ${w.level === 'error' ? 'PROBLEM' : 'WARNING'}: ${w.text}`);
     }
     const measures = s.items.filter((i): i is Measure => i.type === 'measure' && i.visible);
     if (measures.length) {

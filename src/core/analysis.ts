@@ -1,5 +1,5 @@
 import { Hit, Solid, prepare, rayFloor, raySolid } from './intersect';
-import { luminance, nitsToFootLamberts, pixelPitch } from './optics';
+import { contrastRatio, luminance, nitsToFootLamberts, pixelPitch } from './optics';
 import { basisFromMatrix, poseMatrix } from './pose';
 import { Item, Projector, Scene, Screen, aspectOf } from './types';
 import { DEG, Vec3, add, addScaled, dot, len, mulMTV, mulMV, scale, sub, v3 } from './vec';
@@ -147,6 +147,12 @@ export interface ScreenAnalysis {
   lux: number;
   nits: number;
   footLamberts: number;
+  /** Ambient light on the screen (layout level plus this screen's extra), lux. */
+  ambientLux: number;
+  /** Luminance of the unlit screen under that ambient light: the image's black level. */
+  ambientNits: number;
+  /** Image white against image black in that ambient light. Infinity in the dark, NaN if nothing lights the screen. */
+  contrast: number;
   pairs: { a: string; b: string; areaFraction: number; width: number }[];
 }
 
@@ -267,7 +273,11 @@ export function analyzeScene(scene: Scene, opts: AnalysisOptions = {}): SceneAna
         rows.sort((x, y) => x - y);
         pairs.push({ a: lit[a].id, b: lit[b].id, areaFraction: area / n, width: (rows[rows.length >> 1] * scr.width) / su });
       }
-    out.screens[scr.id] = { screenId: scr.id, covered: covered / n, overlap: overlap / n, lux, nits, footLamberts: nitsToFootLamberts(nits), pairs };
+    const ambientLux = (scene.ambientLux ?? 0) + (scr.extraLux ?? 0);
+    out.screens[scr.id] = {
+      screenId: scr.id, covered: covered / n, overlap: overlap / n, lux, nits, footLamberts: nitsToFootLamberts(nits),
+      ambientLux, ambientNits: luminance(ambientLux, scr.gain), contrast: covered ? contrastRatio(lux, ambientLux) : NaN, pairs,
+    };
   }
 
   out.warnings = buildWarnings(scene, out, nameOf);
@@ -373,10 +383,21 @@ function projectorOnScreen(
   };
 }
 
+const fmtLux = (v: number) => (v < 10 ? String(Math.round(v * 100) / 100) : String(Math.round(v)));
 const pct = (f: number) => (f > 0 && f < 0.01 ? '<1%' : `${Math.round(f * 100)}%`);
 
 function buildWarnings(scene: Scene, a: SceneAnalysis, nameOf: (id: string) => string): Warning[] {
   const w: Warning[] = [];
+  for (const it of scene.items) {
+    if (it.type !== 'screen' || !it.visible) continue;
+    const sa = a.screens[it.id];
+    if (!sa || !(sa.ambientLux > 0) || !Number.isFinite(sa.contrast)) continue;
+    const c = sa.contrast < 10 ? sa.contrast.toFixed(1) : String(Math.round(sa.contrast));
+    if (sa.contrast < 7)
+      w.push({ level: 'error', itemId: it.id, text: `Washed out: only ${c}:1 contrast in ${fmtLux(sa.ambientLux)} lux of ambient light. It needs at least 7:1 to be readable.` });
+    else if (sa.contrast < 15)
+      w.push({ level: 'warn', itemId: it.id, text: `Low contrast: ${c}:1 in ${fmtLux(sa.ambientLux)} lux of ambient light. Enough for bold content, but text and slides want 15:1.` });
+  }
   for (const it of scene.items) {
     if (it.type !== 'projector' || !it.visible) continue;
     const pa = a.projectors[it.id];

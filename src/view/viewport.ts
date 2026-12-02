@@ -62,6 +62,7 @@ export class Viewport {
   private gridGroup = new THREE.Group();
   private gridUnits = '';
   private sun = new THREE.DirectionalLight(0xfff4e6, 2.1);
+  private sky = new THREE.HemisphereLight(0xdfe8ff, 0x23262d, 0.9);
   private shadowFloor!: THREE.Mesh;
   private lightKey = '';
   private textures = new Map<string, THREE.Texture>();
@@ -100,7 +101,7 @@ export class Viewport {
     this.scene.environmentIntensity = 0.45;
     pmrem.dispose();
 
-    this.scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x23262d, 0.9));
+    this.scene.add(this.sky);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0004;
@@ -314,6 +315,12 @@ export class Viewport {
       }
     }
     this.syncSplats();
+    // With ambient light being simulated, light the model to suggest it: dim for a dark room, bright for daylight.
+    const amb = scene.ambientLux;
+    const mood = amb === undefined ? 1 : Math.min(1.3, Math.max(0.22, 0.22 + 0.26 * Math.log10(amb + 1)));
+    this.sun.intensity = 2.1 * mood;
+    this.sky.intensity = 0.9 * mood;
+    this.scene.environmentIntensity = 0.45 * mood;
     for (const it of scene.items) {
       const { position: _p, yaw: _y, pitch: _pi, roll: _r, visible: _v, ...shape } = it as any;
       if (it.type === 'plot') delete shape.image; // keyed by id below; far too long to compare
@@ -762,6 +769,18 @@ export class Viewport {
       const m = new THREE.Mesh(geo, mat);
       m.renderOrder = 2;
       g.add(m);
+      // Ambient light lifts the blacks of the image. Show that as a pale veil over it: the more
+      // of the light on the surface that is ambient, the more the picture washes out.
+      const sa = pa.primaryScreenId ? this.analysis?.screens[pa.primaryScreenId] : null;
+      const ps = pa.primaryScreenId ? pa.screens[pa.primaryScreenId] : null;
+      if (sa && ps && sa.ambientLux > 0 && ps.lux > 0) {
+        const black = sa.ambientLux / (ps.lux + sa.ambientLux);
+        const veil = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+          color: 0xf2f4f7, transparent: true, opacity: Math.min(0.97, Math.pow(black, 1 / 2.2)), side: THREE.DoubleSide, depthWrite: false,
+        }));
+        veil.renderOrder = 2.5;
+        g.add(veil);
+      }
     }
     if (shadowPos.length) {
       const geo = new THREE.BufferGeometry();
