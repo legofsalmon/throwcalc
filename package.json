@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@mkkellogg/gaussian-splats-3d": "^0.4.7",
+    "@vercel/blob": "^2.9.0",
     "pdfjs-dist": "^6.5.438",
     "three": "^0.170.0"
   },

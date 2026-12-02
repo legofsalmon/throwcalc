@@ -1,3 +1,4 @@
+import { meshOf, rayMesh } from './mesh';
 import { poseMatrix } from './pose';
 import { Item, personShape } from './types';
 import { Mat3, Vec3, mulMTV, mulMV, sub, v3 } from './vec';
@@ -26,7 +27,7 @@ const EDGE = 5e-4;
  */
 export function raySolid(s: Solid, origin: Vec3, dir: Vec3, tMin = 1e-6): Hit | null {
   const it = s.item;
-  if (it.type === 'projector' || it.type === 'plot') return null;
+  if (it.type === 'projector' || it.type === 'plot' || it.type === 'measure') return null;
   const o = mulMTV(s.m, sub(origin, it.position));
   const d = mulMTV(s.m, dir);
   let hit: { t: number; n: Vec3 } | null = null;
@@ -37,6 +38,14 @@ export function raySolid(s: Solid, origin: Vec3, dir: Vec3, tMin = 1e-6): Hit | 
     case 'box':
       hit = rayBox(o, d, -it.width / 2, 0, -it.depth / 2, it.width / 2, it.height, it.depth / 2, tMin);
       break;
+    case 'model': {
+      // Splats have no surfaces; a mesh that has not finished loading has none yet.
+      const mesh = it.kind === 'mesh' ? meshOf(it.assetId, it.zUp) : null;
+      if (!mesh) return null;
+      const k = 1 / it.scale;
+      hit = rayMesh(mesh, v3(o.x * k, o.y * k, o.z * k), v3(d.x * k, d.y * k, d.z * k), tMin);
+      break;
+    }
     case 'person': {
       const p = personShape(it.height);
       const a = rayCylinderY(o, d, p.bodyRadius, 0, p.bodyHeight, tMin);

@@ -67,6 +67,21 @@ export async function loadPlotFile(file: File, page = 1): Promise<PlotImage> {
   return { dataUrl: canvas.toDataURL('image/jpeg', 0.88), width: canvas.width, height: canvas.height, pages };
 }
 
+/** Shrink a picture for a projector to show. Kept small so it can be saved with the layout. */
+export async function loadProjectorImage(file: File): Promise<string> {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bmp.width * k));
+  canvas.height = Math.max(1, Math.round(bmp.height * k));
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close();
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
+
 // ── Autosave (IndexedDB, because layouts with plots outgrow localStorage) ──
 
 const DB = 'throwcalc', STORE = 'kv', KEY = 'autosave';
@@ -109,3 +124,27 @@ export async function loadAutosave(): Promise<string | null> {
     return null;
   }
 }
+
+// ── Small key/value helpers on the same database (used for imported 3D files) ──
+
+async function withStore<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
+  try {
+    const db = await open();
+    const value = await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(STORE, mode);
+      const req = run(tx.objectStore(STORE));
+      tx.oncomplete = () => resolve(req.result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+export const idbGet = (key: string): Promise<unknown> => withStore('readonly', (s) => s.get(key));
+export const idbPut = async (key: string, value: unknown): Promise<boolean> => (await withStore('readwrite', (s) => s.put(value, key))) !== null;
+export const idbDelete = async (key: string): Promise<void> => { await withStore('readwrite', (s) => s.delete(key)); };
+export const idbKeys = async (): Promise<string[]> => ((await withStore('readonly', (s) => s.getAllKeys())) ?? []).filter((k): k is string => typeof k === 'string');

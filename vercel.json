@@ -1,0 +1,5 @@
+{
+  "redirects": [
+    { "source": "/s/:id([0-9A-Za-z]{8})", "destination": "/?s=:id", "permanent": false }
+  ]
+}

@@ -1,5 +1,5 @@
 import {
-  BoxKind, BOX_PRESETS, Item, Scene, makeBox, makeMeasure, makePerson, makePlot, makeProjector, makeScreen,
+  BoxKind, BOX_PRESETS, Item, Scene, makeBox, makeMeasure, makeModel, makePerson, makePlot, makeProjector, makeScreen,
 } from './types';
 import { clamp } from './vec';
 
@@ -44,6 +44,9 @@ function sanitizeItem(raw: any): Item | null {
         shiftHMax: num(raw.shiftHMax, d.shiftHMax, 0, 5),
         targetId: typeof raw.targetId === 'string' ? str(raw.targetId, '', 64) : null,
         showPattern: bool(raw.showPattern, true),
+        ...(typeof raw.image === 'string' && raw.image.length < 8e6 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(raw.image) ? { image: raw.image } : {}),
+        ...(raw.imageFit === 'fill' ? { imageFit: 'fill' as const } : {}),
+        ...(raw.showImage === true ? { showImage: true } : {}),
       });
     }
     case 'screen': {
@@ -64,6 +67,17 @@ function sanitizeItem(raw: any): Item | null {
       return withId({ ...makePerson(), height: num(raw.height, 1.75, 0.5, 2.5) });
     case 'measure':
       return withId({ ...makeMeasure(), delta: { x: num(raw.delta?.x, 1), y: num(raw.delta?.y, 0), z: num(raw.delta?.z, 0) } });
+    case 'model': {
+      if (typeof raw.assetId !== 'string' || !/^[\w-]{1,64}$/.test(raw.assetId)) return null;
+      const kind = raw.kind === 'splat' ? 'splat' : 'mesh';
+      return withId({
+        ...makeModel(raw.assetId, str(raw.fileName, 'model', 120), kind),
+        scale: num(raw.scale, 1, 1e-4, 1e4),
+        zUp: bool(raw.zUp, false),
+        isTarget: kind === 'mesh' && bool(raw.isTarget, true),
+        size: { x: num(raw.size?.x, 1, 0, 1e5), y: num(raw.size?.y, 1, 0, 1e5), z: num(raw.size?.z, 1, 0, 1e5) },
+      });
+    }
     case 'plot': {
       if (typeof raw.image !== 'string' || !/^data:image\/(png|jpeg|webp);base64,/.test(raw.image)) return null;
       const d = makePlot(raw.image, Math.round(num(raw.pxWidth, 1, 1, 20000)), Math.round(num(raw.pxHeight, 1, 1, 20000)));
@@ -91,20 +105,62 @@ export const sceneFromJson = (json: string): Scene => sanitizeScene(JSON.parse(j
 
 const round = (n: number) => Math.round(n * 1e5) / 1e5;
 
-/** Compact, URL-safe encoding for share links. Plot images are left out — they
- *  are far too large for a URL. */
-export function encodeShare(scene: Scene): string {
-  const slim = { ...scene, items: scene.items.filter((i) => i.type !== 'plot') };
-  const json = JSON.stringify(slim, (_k, v) => (typeof v === 'number' ? round(v) : v));
-  const bytes = new TextEncoder().encode(json);
+const KEEP = new Set(['id', 'type', 'kind', 'name', 'modelId', 'lensId', 'targetId', 'groupId']);
+
+/**
+ * The layout as plain data for sharing: plots, imported models and projector images are left
+ * out (far too large), numbers are rounded, ids are shortened and anything still at its
+ * default is dropped. `sanitizeScene` puts the defaults back.
+ */
+export function slimScene(scene: Scene): Record<string, unknown> {
+  const items = scene.items.filter((i) => i.type !== 'plot' && i.type !== 'model');
+  const ids = new Map(items.map((it, n) => [it.id, n.toString(36)]));
+  const groups = new Map<string, string>();
+  const out = items.map((it) => {
+    const d: Record<string, unknown> = { ...(it.type === 'projector' ? makeProjector() : it.type === 'screen' ? makeScreen()
+      : it.type === 'box' ? makeBox(it.kind) : it.type === 'person' ? makePerson() : makeMeasure()) };
+    Object.assign(d, { visible: true, yaw: 0, pitch: 0, roll: 0 });
+    const o: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(it)) {
+      if (v === undefined || k === 'image') continue;
+      if (!KEEP.has(k) && (typeof v === 'number' || typeof v === 'boolean') && d[k] === v) continue;
+      o[k] = v;
+    }
+    o.id = ids.get(it.id);
+    if (it.type === 'projector' && it.targetId) o.targetId = ids.get(it.targetId) ?? null;
+    if (it.groupId) {
+      if (!groups.has(it.groupId)) groups.set(it.groupId, 'g' + groups.size.toString(36));
+      o.groupId = groups.get(it.groupId);
+    }
+    return o;
+  });
+  return { name: scene.name, ...(scene.units === 'm' ? {} : { units: scene.units }), items: out };
+}
+
+/** Text of a slimmed layout, as stored behind a short link. */
+export const slimJson = (scene: Scene): string => JSON.stringify(slimScene(scene), (_k, v) => (typeof v === 'number' ? round(v) : v));
+
+const toB64 = (bytes: Uint8Array): string => {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+const fromB64 = (code: string): Uint8Array => {
+  const b64 = code.replace(/-/g, '+').replace(/_/g, '/');
+  return Uint8Array.from(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
+};
+const pipe = async (bytes: Uint8Array, stream: CompressionStream | DecompressionStream): Promise<Uint8Array> =>
+  new Uint8Array(await new Response(new Blob([bytes as BlobPart]).stream().pipeThrough(stream)).arrayBuffer());
+
+/** URL-safe encoding for share links. Compressed where the browser can ("z." prefix). */
+export async function encodeShare(scene: Scene): Promise<string> {
+  const bytes = new TextEncoder().encode(slimJson(scene));
+  if (typeof CompressionStream === 'undefined') return toB64(bytes);
+  return 'z.' + toB64(await pipe(bytes, new CompressionStream('deflate-raw')));
 }
 
-export function decodeShare(code: string): Scene {
-  const b64 = code.replace(/-/g, '+').replace(/_/g, '/');
-  const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
-  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+/** Reads both the compressed form and the plain form used by older links. */
+export async function decodeShare(code: string): Promise<Scene> {
+  const bytes = code.startsWith('z.') ? await pipe(fromB64(code.slice(2)), new DecompressionStream('deflate-raw')) : fromB64(code);
   return sceneFromJson(new TextDecoder().decode(bytes));
 }

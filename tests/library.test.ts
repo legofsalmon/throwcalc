@@ -37,18 +37,32 @@ describe('projector library', () => {
 });
 
 describe('saving and sharing', () => {
-  it('JSON and share links round-trip the demo', () => {
+  it('JSON and share links round-trip the demo', async () => {
     const s = demoScene();
     expect(sceneFromJson(sceneToJson(s))).toEqual(s);
-    const shared = decodeShare(encodeShare(s));
-    expect(shared.items.map((i) => i.name)).toEqual(s.items.map((i) => i.name));
+    const code = await encodeShare(s);
+    const shared = await decodeShare(code);
+    // Everything comes back the same apart from the shortened ids.
+    const ids = new Map(s.items.map((it, n) => [it.id, n.toString(36)]));
+    const expected = s.items.map((it) => ({ ...it, id: ids.get(it.id), ...('targetId' in it && it.targetId ? { targetId: ids.get(it.targetId) } : {}) }));
+    const rounded = JSON.parse(JSON.stringify(expected, (_k, v) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v)));
+    expect(shared.items).toEqual(rounded);
+    expect(shared.units).toBe(s.units);
     const a = analyzeScene(s), b = analyzeScene(shared);
-    const id = s.items[1].id;
-    expect(b.projectors[id].fractions.target).toBeCloseTo(a.projectors[id].fractions.target, 3);
+    expect(b.projectors['1'].fractions.target).toBeCloseTo(a.projectors[s.items[1].id].fractions.target, 3);
+    // The compressed link is well under half the length of the old plain one.
+    const plain = btoa(JSON.stringify(s)).length;
+    expect(code.startsWith('z.')).toBe(true);
+    expect(code.length).toBeLessThan(plain * 0.4);
   });
-  it('rejects junk and repairs bad values', () => {
+  it('still opens the older uncompressed links', async () => {
+    const s = demoScene();
+    const old = btoa(JSON.stringify(s)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect((await decodeShare(old)).items).toEqual(s.items);
+  });
+  it('rejects junk and repairs bad values', async () => {
     expect(() => sanitizeScene({ nope: 1 })).toThrow();
-    expect(() => decodeShare('!!!')).toThrow();
+    await expect(decodeShare('!!!')).rejects.toThrow();
     const s = sanitizeScene({ items: [{ type: 'projector', throwRatio: -4, zoomMin: 3, zoomMax: 1, position: { x: 'a' } }, { type: 'alien' }, { type: 'plot', image: 'javascript:alert(1)' }] });
     expect(s.items).toHaveLength(1);
     const p = s.items[0] as any;

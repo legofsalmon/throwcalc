@@ -176,7 +176,7 @@ export interface AnalysisOptions {
 export const SCREEN_SAMPLES_U = 96;
 export const SCREEN_SAMPLES_V = 54;
 
-const isTarget = (it: Item): boolean => it.type === 'screen' || (it.type === 'box' && it.isTarget);
+const isTarget = (it: Item): boolean => it.type === 'screen' || ((it.type === 'box' || it.type === 'model') && it.isTarget);
 
 export function analyzeScene(scene: Scene, opts: AnalysisOptions = {}): SceneAnalysis {
   const nu = opts.nu ?? 96, nv = opts.nv ?? 60;

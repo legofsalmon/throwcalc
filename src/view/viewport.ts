@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type { ProjectorAnalysis, Sample, SceneAnalysis } from '../core/analysis';
-import { Item, Measure, Plot, Projector, aspectOf, measureLengths, plotHeight } from '../core/types';
+import { TriMesh, meshOf, rayMesh } from '../core/mesh';
+import { Item, Measure, Model, Plot, Projector, aspectOf, measureLengths, plotHeight } from '../core/types';
 import { fmtLen } from '../core/units';
 import { DEG, Vec3 } from '../core/vec';
 import type { Store } from '../state/store';
+import { getAsset, loadMesh, parsedMesh, restoreAsset } from './assets';
 import { boxModel, personModel, projectorModel, screenModel } from './models';
 import { RotateGizmo } from './rotate-gizmo';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -23,6 +25,25 @@ interface Entry {
 const SELECT_COLOR = 0xffd166;
 const MEASURE_COLOR = 0xffd166;
 const LABEL_SIZE = 0.024;
+
+/** Stands in for an imported mesh when picking: tests the click against the same triangle tree the light maths uses. */
+class MeshPick extends THREE.Object3D {
+  constructor(private mesh: TriMesh) { super(); }
+  override raycast(raycaster: THREE.Raycaster, intersects: THREE.Intersection[]) {
+    const inv = new THREE.Matrix4().copy(this.matrixWorld).invert();
+    const o = raycaster.ray.origin.clone().applyMatrix4(inv);
+    const far = raycaster.ray.origin.clone().add(raycaster.ray.direction).applyMatrix4(inv);
+    const d = far.sub(o);
+    const hit = rayMesh(this.mesh, o, d);
+    if (!hit) return;
+    const point = o.addScaledVector(d, hit.t).applyMatrix4(this.matrixWorld);
+    const distance = raycaster.ray.origin.distanceTo(point);
+    if (distance < raycaster.near || distance > raycaster.far) return;
+    intersects.push({ distance, point, object: this });
+  }
+}
+
+interface SplatEntry { assetId: string; holder: THREE.Group; viewer: any | null; url: string | null; dead: boolean }
 
 /** The 3D view: draws the layout, the beams and handles picking / dragging. */
 export class Viewport {
@@ -44,7 +65,15 @@ export class Viewport {
   private shadowFloor!: THREE.Mesh;
   private lightKey = '';
   private textures = new Map<string, THREE.Texture>();
+  /** Videos loaded for this session, by projector id. Not saved with the layout. */
+  private videos = new Map<string, { el: HTMLVideoElement; url: string; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; name: string }>();
   private plotTextures = new Map<string, THREE.Texture>();
+  /** Gaussian splats, by item id. They live outside the item entries so resizing one does not reload it. */
+  private splats = new Map<string, SplatEntry>();
+  private splatLayer = new THREE.Group();
+  private loadingAssets = new Set<string>();
+  /** Called when an imported model finishes loading (the light maths needs running again) or fails. */
+  onAsset: ((error?: string) => void) | null = null;
   private analysis: SceneAnalysis | null = null;
   private needsRender = true;
   private dragging = false;
@@ -78,7 +107,7 @@ export class Viewport {
     this.sun.shadow.normalBias = 0.02;
     this.sun.shadow.radius = 3;
     this.scene.add(this.sun, this.sun.target);
-    this.scene.add(this.gridGroup, this.items, this.beams, this.markers);
+    this.scene.add(this.gridGroup, this.items, this.splatLayer, this.beams, this.markers);
 
     // Floor: lighter under the work area, fading into the background so there is no hard horizon.
     const fc = document.createElement('canvas');
@@ -147,6 +176,8 @@ export class Viewport {
     this.resize();
     this.setView('3d');
     const loop = () => {
+      this.tickVideos();
+      if (this.splats.size) this.needsRender = true; // splats sort and stream in on their own clock
       if (this.needsRender) {
         this.needsRender = false;
         this.scaleLabels();
@@ -256,7 +287,9 @@ export class Viewport {
         box.expandByPoint(new THREE.Vector3(i.position.x + i.delta.x, i.position.y + i.delta.y, i.position.z + i.delta.z));
         continue;
       }
-      const r = i.type === 'screen' ? Math.max(i.width / 2, i.height) : i.type === 'box' ? Math.max(i.width, i.depth) / 2 : 0.5;
+      if (i.type === 'model' && i.kind === 'splat') continue; // extent unknown
+      const r = i.type === 'screen' ? Math.max(i.width / 2, i.height) : i.type === 'box' ? Math.max(i.width, i.depth) / 2
+        : i.type === 'model' ? Math.min(60, (Math.max(i.size.x, i.size.y, i.size.z) * i.scale) / 2) : 0.5;
       box.expandByPoint(new THREE.Vector3(i.position.x - r, 0, i.position.z - r));
       box.expandByPoint(new THREE.Vector3(i.position.x + r, i.position.y + r, i.position.z + r));
     }
@@ -280,10 +313,11 @@ export class Viewport {
         this.entries.delete(id);
       }
     }
+    this.syncSplats();
     for (const it of scene.items) {
       const { position: _p, yaw: _y, pitch: _pi, roll: _r, visible: _v, ...shape } = it as any;
       if (it.type === 'plot') delete shape.image; // keyed by id below; far too long to compare
-      const key = JSON.stringify(shape) + (it.type === 'plot' ? it.image.length : it.type === 'measure' ? scene.units : '');
+      const key = JSON.stringify(shape) + (it.type === 'plot' ? it.image.length : it.type === 'measure' ? scene.units : it.type === 'model' && parsedMesh(it.assetId) ? 'ready' : '');
       let e = this.entries.get(it.id);
       if (!e || e.key !== key) {
         if (e) {
@@ -363,6 +397,12 @@ export class Viewport {
         labelY = m.labelY;
         break;
       }
+      case 'model': {
+        const m = this.importedModel(it);
+        g.add(...m.objects);
+        labelY = m.labelY;
+        break;
+      }
       case 'screen': {
         const m = screenModel(it);
         g.add(...m.objects);
@@ -423,6 +463,117 @@ export class Viewport {
       g.add(label);
     }
     return { group: g, key, outline, label };
+  }
+
+  /** An imported mesh, or a stand-in box while it loads (or if its file is missing). */
+  private importedModel(it: Model): { objects: THREE.Object3D[]; labelY: number } {
+    const inner = new THREE.Group();
+    inner.scale.setScalar(it.scale);
+    const top = it.size.y * it.scale;
+    if (it.kind === 'splat') {
+      // The splat itself is drawn by its own viewer; this is a handle to click and drag.
+      const handle = new THREE.Mesh(new THREE.OctahedronGeometry(0.12), new THREE.MeshBasicMaterial({ color: 0x9b5de5, wireframe: true }));
+      handle.position.y = 0.12;
+      return { objects: [handle], labelY: 0.5 };
+    }
+    const ready = parsedMesh(it.assetId);
+    const mesh = ready ? meshOf(it.assetId, it.zUp) : null;
+    if (ready && mesh) {
+      const orient = new THREE.Group();
+      orient.position.set(mesh.offset.x, mesh.offset.y, mesh.offset.z);
+      if (it.zUp) orient.rotation.x = -Math.PI / 2;
+      const copy = ready.root.clone();
+      copy.traverse((o) => { o.raycast = () => {}; });
+      orient.add(copy);
+      inner.add(orient);
+      if (ready.triangles) inner.add(new MeshPick(mesh));
+    } else {
+      const s = it.size;
+      const box = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(s.x, s.y, s.z).translate(0, s.y / 2, 0)),
+        new THREE.LineDashedMaterial({ color: 0x8a93a6, dashSize: 0.2 / it.scale, gapSize: 0.12 / it.scale }),
+      );
+      box.computeLineDistances();
+      inner.add(box);
+      this.loadAsset(it.assetId);
+    }
+    return { objects: [inner], labelY: top + 0.3 };
+  }
+
+  private loadAsset(assetId: string) {
+    if (this.loadingAssets.has(assetId)) return;
+    this.loadingAssets.add(assetId);
+    loadMesh(assetId).then(
+      () => this.onAsset?.(),
+      (e) => this.onAsset?.(e instanceof Error ? e.message : 'That model could not be read.'),
+    );
+  }
+
+  /** Create, move and remove splat viewers to match the layout. */
+  private syncSplats() {
+    const wanted = new Map<string, Model>();
+    for (const it of this.store.scene.items) if (it.type === 'model' && it.kind === 'splat') wanted.set(it.id, it);
+    for (const [id, s] of this.splats) {
+      if (wanted.get(id)?.assetId === s.assetId) continue;
+      s.dead = true;
+      this.splatLayer.remove(s.holder);
+      if (s.url) URL.revokeObjectURL(s.url);
+      void s.viewer?.dispose?.().catch?.(() => {});
+      this.splats.delete(id);
+    }
+    for (const [id, it] of wanted) {
+      let s = this.splats.get(id);
+      if (!s) {
+        s = { assetId: it.assetId, holder: new THREE.Group(), viewer: null, url: null, dead: false };
+        s.holder.rotation.order = 'YXZ';
+        this.splats.set(id, s);
+        this.splatLayer.add(s.holder);
+        void this.startSplat(s);
+      }
+      s.holder.position.set(it.position.x, it.position.y, it.position.z);
+      s.holder.rotation.set(it.pitch * DEG, it.yaw * DEG, it.roll * DEG, 'YXZ');
+      s.holder.scale.setScalar(it.scale);
+      s.holder.visible = it.visible;
+      if (s.viewer) s.viewer.rotation.x = it.zUp ? -Math.PI / 2 : 0;
+    }
+  }
+
+  private async startSplat(s: SplatEntry) {
+    try {
+      const asset = getAsset(s.assetId) ?? (await restoreAsset(s.assetId));
+      if (!asset) throw new Error('The file for this splat is not on this device.');
+      const GS = await import('@mkkellogg/gaussian-splats-3d');
+      if (s.dead) return;
+      const viewer = new GS.DropInViewer({
+        gpuAcceleratedSort: false, sharedMemoryForWorkers: false, dynamicScene: true,
+        sphericalHarmonicsDegree: 0, logLevel: GS.LogLevel?.None ?? 0,
+        sceneRevealMode: GS.SceneRevealMode?.Instant ?? 2,
+      });
+      const format = asset.format === 'splat' ? GS.SceneFormat.Splat : asset.format === 'ksplat' ? GS.SceneFormat.KSplat
+        : asset.format === 'spz' ? GS.SceneFormat.Spz : GS.SceneFormat.Ply;
+      // The library sizes splats for an orthographic camera whose frustum is measured in pixels.
+      // Ours is measured in metres, so give it pixels per metre instead of the bare zoom.
+      const inner = viewer.viewer;
+      const update = inner.updateSplatMesh;
+      inner.updateSplatMesh = (...args: unknown[]) => {
+        update.apply(inner, args);
+        const u = inner.splatMesh?.material?.uniforms;
+        if (u?.orthoZoom && this.camera === this.ortho) {
+          u.orthoZoom.value = (this.ortho.zoom * this.container.clientHeight) / (this.ortho.top - this.ortho.bottom);
+          inner.splatMesh.material.uniformsNeedUpdate = true;
+        }
+      };
+      s.url = URL.createObjectURL(new Blob([asset.bytes]));
+      s.viewer = viewer;
+      s.holder.add(viewer);
+      await viewer.addSplatScene(s.url, { format, showLoadingUI: false, progressiveLoad: false, splatAlphaRemovalThreshold: 5 });
+      if (s.dead) { void viewer.dispose?.(); return; }
+      this.sync();
+      this.onAsset?.();
+    } catch (e) {
+      console.error(e);
+      this.onAsset?.(e instanceof Error && /not on this device/.test(e.message) ? e.message : 'That splat could not be shown in this browser.');
+    }
   }
 
   /** Dimension line: drawn on top of everything so it reads from any angle. */
@@ -595,14 +746,17 @@ export class Viewport {
       }
     }
     if (pos.length) {
+      const media = p.showImage ? this.mediaTexture(p) : null;
+      // Asked for a picture but none is loaded: fall back to the pattern.
+      const pattern = p.showPattern || (!!p.showImage && !media);
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
       const mat = new THREE.MeshBasicMaterial({
-        map: p.showPattern ? this.patternTexture(p) : null,
-        color: p.showPattern ? 0xffffff : new THREE.Color(p.color),
-        vertexColors: true, transparent: true, opacity: p.showPattern ? 0.92 : 0.5,
+        map: media ?? (pattern ? this.patternTexture(p) : null),
+        color: media || pattern ? 0xffffff : new THREE.Color(p.color),
+        vertexColors: true, transparent: true, opacity: media ? 0.96 : pattern ? 0.92 : 0.5,
         side: THREE.DoubleSide, depthWrite: false,
       });
       const m = new THREE.Mesh(geo, mat);
@@ -682,6 +836,96 @@ export class Viewport {
     t.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
     this.textures.set(key, t);
     return t;
+  }
+
+  /** Draw a picture or video frame into a canvas the shape of the projector's raster. */
+  private drawMedia(c: HTMLCanvasElement, src: CanvasImageSource, sw: number, sh: number, fill: boolean) {
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, c.width, c.height);
+    if (!sw || !sh) return;
+    const k = fill ? Math.max(c.width / sw, c.height / sh) : Math.min(c.width / sw, c.height / sh);
+    ctx.drawImage(src, (c.width - sw * k) / 2, (c.height - sh * k) / 2, sw * k, sh * k);
+  }
+
+  private mediaCanvas(p: Projector): HTMLCanvasElement {
+    const c = document.createElement('canvas');
+    c.width = 1280;
+    c.height = Math.max(2, Math.round(1280 / aspectOf(p)));
+    return c;
+  }
+
+  /** The projector's custom picture or video as a texture, or null when it has none. */
+  private mediaTexture(p: Projector): THREE.Texture | null {
+    const v = this.videos.get(p.id);
+    if (v) {
+      const h = Math.max(2, Math.round(v.canvas.width / aspectOf(p)));
+      if (v.canvas.height !== h) { v.canvas.height = h; v.tex.dispose(); }
+      v.canvas.dataset.fill = p.imageFit === 'fill' ? '1' : '';
+      this.drawMedia(v.canvas, v.el, v.el.videoWidth, v.el.videoHeight, p.imageFit === 'fill');
+      v.tex.needsUpdate = true;
+      return v.tex;
+    }
+    if (!p.image) return null;
+    const key = `img|${p.image.length}|${p.image.slice(-48)}|${p.imageFit ?? 'fit'}|${p.resX}x${p.resY}`;
+    let t = this.textures.get(key);
+    if (t) return t;
+    if (this.textures.size > 40) { for (const old of this.textures.values()) old.dispose(); this.textures.clear(); }
+    const c = this.mediaCanvas(p);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    const img = new Image();
+    const fill = p.imageFit === 'fill';
+    img.onload = () => { this.drawMedia(c, img, img.naturalWidth, img.naturalHeight, fill); tex.needsUpdate = true; this.requestRender(); };
+    img.src = p.image;
+    this.drawMedia(c, img, 0, 0, fill);
+    this.textures.set(key, tex);
+    return tex;
+  }
+
+  /** Play a video through a projector for this session, or pass null to remove it. */
+  setVideo(id: string, file: File | null) {
+    const old = this.videos.get(id);
+    if (old) {
+      old.el.pause();
+      old.el.removeAttribute('src');
+      URL.revokeObjectURL(old.url);
+      old.tex.dispose();
+      this.videos.delete(id);
+    }
+    const p = this.store.item(id);
+    if (file && p?.type === 'projector') {
+      const el = document.createElement('video');
+      const url = URL.createObjectURL(file);
+      el.muted = true;
+      el.loop = true;
+      el.playsInline = true;
+      el.src = url;
+      void el.play().catch(() => { /* shows the first frame once decoded */ });
+      const canvas = this.mediaCanvas(p);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      this.videos.set(id, { el, url, canvas, tex, name: file.name });
+    }
+    if (this.analysis) this.setAnalysis(this.analysis);
+    this.requestRender();
+  }
+
+  videoName(id: string): string | null {
+    return this.videos.get(id)?.name ?? null;
+  }
+
+  /** Copy the current frame of each video into its texture. */
+  private tickVideos() {
+    for (const [id, v] of this.videos) {
+      const p = this.store.item(id);
+      if (!p || p.type !== 'projector') { this.setVideo(id, null); continue; }
+      if (!p.showImage || !p.visible || v.el.readyState < 2) continue;
+      this.drawMedia(v.canvas, v.el, v.el.videoWidth, v.el.videoHeight, v.canvas.dataset.fill === '1');
+      v.tex.needsUpdate = true;
+      this.needsRender = true;
+    }
   }
 
   // ───────────────────────── picking ─────────────────────────
@@ -865,6 +1109,7 @@ const round = (n: number, dp = 3) => {
 
 function disposeTree(root: THREE.Object3D, disposeMaps = true) {
   root.traverse((o) => {
+    if (o.userData.keep) return; // imported models share their geometry between copies
     const m = o as THREE.Mesh;
     m.geometry?.dispose?.();
     const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
