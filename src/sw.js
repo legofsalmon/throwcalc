@@ -27,8 +27,9 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return;
-  // Short links (/s/…) redirect on the server, and the share API is not part of the app's files.
-  if (/^\/(s|api)\//.test(url.pathname)) return;
+  // Short links (/s/…) redirect on the server, the share API is not part of the app's files,
+  // and Vercel's analytics script (/_vercel/…) must always come from the network.
+  if (/^\/(s|api|_vercel)\//.test(url.pathname)) return;
   e.respondWith(
     caches.open(CACHE).then(async (cache) => {
       if (req.mode === 'navigate') {
