@@ -26,6 +26,18 @@ export function toast(text: string, kind: 'ok' | 'error' = 'ok') {
   setTimeout(() => t.remove(), 4500);
 }
 
+/** A notice that stays until its button is pressed or it is dismissed. */
+export function notice(text: string, action: string, onAction: () => void) {
+  const host = document.getElementById('toasts')!;
+  if (host.querySelector('.toast.notice')) return;
+  const t = h('div', { class: 'toast notice', role: 'status' },
+    h('span', {}, text),
+    h('button', { class: 'primary', onclick: () => { t.remove(); onAction(); } }, action),
+    h('button', { 'aria-label': 'Dismiss', onclick: () => t.remove() }, '✕'),
+  );
+  host.append(t);
+}
+
 /** Modal with one numeric / text field. Resolves null when cancelled. */
 export function ask(title: string, label: string, initial = '', hint = ''): Promise<string | null> {
   return new Promise((resolve) => {

@@ -2,7 +2,8 @@ import { SceneAnalysis, analyzeScene } from '../core/analysis';
 import { demoScene } from '../core/demo';
 import { FitMode, fitKeepingPosition, fitMovingProjector } from '../core/fit';
 import * as optics from '../core/optics';
-import { poseMatrix } from '../core/pose';
+import { aimAngles, poseMatrix } from '../core/pose';
+import { SURFACE_PRESETS } from '../data/surfaces';
 import { decodeShare, encodeShare, sceneFromJson, sceneToJson } from '../core/serialize';
 import {
   BOX_PRESETS, BoxKind, GENERIC_LENSES, Item, PROJECTOR_COLORS, Person, Plot, Projector, RESOLUTIONS, Scene, Screen,
@@ -120,11 +121,28 @@ export class App {
     const menu = (label: string, title: string, entries: [string, () => void][]) => {
       const pop = h('div', { class: 'menu-pop', hidden: true },
         entries.map(([text, fn]) => h('button', { onclick: () => { pop.hidden = true; fn(); } }, text)));
-      const b = h('button', { title, class: 'menu-btn', onclick: (e: Event) => { e.stopPropagation(); const was = pop.hidden; closeMenus(); pop.hidden = !was; } }, label, ' ▾');
-      return h('div', { class: 'menu' }, b, pop);
+      // The pop-up lives on <body> and is placed from the button's position, clamped
+      // so it always stays inside the window (the File menu sits at the right edge).
+      const open = () => {
+        pop.hidden = false;
+        const r = b.getBoundingClientRect();
+        const w = pop.offsetWidth, ph = pop.offsetHeight, m = 8;
+        const left = Math.max(m, Math.min(r.left, window.innerWidth - w - m));
+        const top = r.bottom + 4 + ph > window.innerHeight - m ? Math.max(m, r.top - 4 - ph) : r.bottom + 4;
+        pop.style.left = `${left}px`;
+        pop.style.top = `${top}px`;
+      };
+      const b: HTMLButtonElement = h('button', {
+        title, class: 'menu-btn', 'aria-haspopup': 'menu',
+        onclick: (e: Event) => { e.stopPropagation(); const was = pop.hidden; closeMenus(); if (was) open(); },
+      }, label, ' ▾');
+      document.body.append(pop);
+      return h('div', { class: 'menu' }, b);
     };
     const closeMenus = () => document.querySelectorAll<HTMLElement>('.menu-pop').forEach((m) => (m.hidden = true));
     document.addEventListener('click', closeMenus);
+    window.addEventListener('resize', closeMenus);
+    this.topbar.addEventListener('scroll', closeMenus);
 
     const setItems: [string, () => void][] = (Object.keys(BOX_PRESETS) as BoxKind[]).map((k) => [BOX_PRESETS[k].name, () => this.addBox(k)]);
     setItems.push(['Person', () => this.store.add(makePerson({ name: this.uniqueName('Person'), position: v3(1, 0, 1) }))]);
@@ -139,7 +157,7 @@ export class App {
       ),
       h('div', { class: 'group' },
         btn('translate', 'Move', 'Move the selected item (W)', () => this.setMode('translate')),
-        btn('rotate', 'Rotate', 'Rotate the selected item (E)', () => this.setMode('rotate')),
+        btn('rotate', 'Rotate', 'Rotate the selected item (E). Drag a ring: green pans, red tilts, blue rolls. Hold Shift for 15° steps.', () => this.setMode('rotate')),
       ),
       h('div', { class: 'group' },
         ...(['3d', 'top', 'front', 'side'] as ViewName[]).map((v) =>
@@ -363,7 +381,7 @@ export class App {
         const [lo, hi] = spec.slider(it);
         slider.min = String(conv.toUi(lo));
         slider.max = String(conv.toUi(hi));
-        slider.step = String(spec.kind === 'pct' ? 0.5 : 0.01);
+        slider.step = String(spec.kind === 'pct' ? 0.5 : spec.kind === 'deg' ? 1 : 0.01);
         slider.disabled = hi - lo < 1e-9;
         if (document.activeElement !== slider) slider.value = String(conv.toUi(spec.get(it)));
       }
@@ -373,6 +391,37 @@ export class App {
       slider,
       h('span', { class: 'num' }, input, unit ? h('span', { class: 'unit' }, unit) : null),
     );
+  }
+
+  /** Typical gains for common surfaces; picking one fills in the Gain field. */
+  private surfacePicker(id: string): HTMLElement {
+    const sel = h('select', { 'aria-label': 'Typical surface' },
+      h('option', { value: '' }, 'Custom gain'),
+      ...SURFACE_PRESETS.map((p, i) => h('option', { value: String(i), title: p.note }, `${p.name} (typ. ${p.gain.toFixed(1)})`)),
+    );
+    sel.addEventListener('change', () => {
+      const p = SURFACE_PRESETS[Number(sel.value)];
+      if (sel.value !== '' && p) this.store.patch(id, { gain: p.gain } as Partial<Item>);
+    });
+    this.syncers.push(() => {
+      const it = this.store.item(id) as Screen | null;
+      if (!it || document.activeElement === sel) return;
+      // Keep the chosen preset while its gain still matches; otherwise show the first match, or Custom.
+      const chosen = SURFACE_PRESETS[Number(sel.value)];
+      if (sel.value !== '' && chosen && Math.abs(chosen.gain - it.gain) < 1e-6) return;
+      const i = SURFACE_PRESETS.findIndex((p) => Math.abs(p.gain - it.gain) < 1e-6);
+      sel.value = i < 0 ? '' : String(i);
+    });
+    const note = h('p', { class: 'hint' });
+    this.syncers.push(() => {
+      const p = sel.value === '' ? null : SURFACE_PRESETS[Number(sel.value)];
+      note.textContent = p ? p.note : '';
+      note.hidden = !p;
+    });
+    return h('div', {},
+      h('label', { class: 'field', title: 'Typical on-axis gain for common surfaces. A starting point: check the figure for your actual material.' },
+        h('span', { class: 'lbl' }, 'Surface'), sel),
+      note);
   }
 
   private textField(id: string, label: string, key: 'name'): HTMLElement {
@@ -392,9 +441,9 @@ export class App {
   private poseFields(id: string, opts: { rot?: ('yaw' | 'pitch' | 'roll')[]; yLabel?: string } = {}): HTMLElement[] {
     const pos = (axis: 'x' | 'y' | 'z', label: string, title: string) =>
       this.field<Item>(id, { label, kind: 'len', title, get: (it) => it.position[axis], set: (it, v) => ({ position: { ...it.position, [axis]: v } }) });
-    const rot = (key: 'yaw' | 'pitch' | 'roll', label: string, title: string, lim: number) =>
-      this.field<Item>(id, { label, kind: 'deg', title, min: -lim, max: lim, get: (it) => it[key], set: (_it, v) => ({ [key]: v }) });
-    const out = [
+    const rot = (key: 'yaw' | 'pitch' | 'roll', label: string, title: string, lim: number, range: number) =>
+      this.field<Item>(id, { label, kind: 'deg', title, min: -lim, max: lim, slider: () => [-range, range], get: (it) => it[key], set: (_it, v) => ({ [key]: v }) });
+    const out: HTMLElement[] = [
       h('h4', {}, 'Position'),
       h('div', { class: 'grid3' },
         pos('x', 'X', 'Across the stage. Positive is to the right as the audience sees it.'),
@@ -403,11 +452,29 @@ export class App {
       ),
     ];
     const rots = opts.rot ?? ['yaw', 'pitch', 'roll'];
-    out.push(h('div', { class: 'grid3' },
-      rots.includes('yaw') ? rot('yaw', 'Pan', 'Turn left (+) or right (−), seen from above.', 360) : null,
-      rots.includes('pitch') ? rot('pitch', 'Tilt', 'Tilt up (+) or down (−).', 90) : null,
-      rots.includes('roll') ? rot('roll', 'Roll', 'Roll about the viewing axis.', 180) : null,
-    ));
+    const kind = this.store.item(id)?.type;
+    const turn = (by: number) => () => {
+      const it = this.store.item(id);
+      if (it) this.store.patch(id, { yaw: ((((it.yaw + by + 180) % 360) + 360) % 360) - 180 });
+    };
+    const add = (...els: (HTMLElement | null)[]) => out.push(...els.filter((e): e is HTMLElement => !!e));
+    add(
+      h('h4', {}, 'Rotation'),
+      rots.includes('yaw') ? rot('yaw', 'Pan', 'Turn left (+) or right (−), seen from above.', 360, 180) : null,
+      rots.includes('pitch') ? rot('pitch', 'Tilt', 'Tilt up (+) or down (−).', 90, 90) : null,
+      rots.includes('roll') ? rot('roll', 'Roll', 'Roll about the viewing axis.', 180, 180) : null,
+      h('div', { class: 'buttons' },
+        h('button', {
+          class: 'primary',
+          title: kind === 'projector' ? 'Click a point in the 3D view; the projector pans and tilts to point its lens axis at it.' : 'Click a point in the 3D view; the item turns to face it.',
+          onclick: () => void this.aimAt(id),
+        }, kind === 'projector' ? 'Aim at a point…' : 'Face a point…'),
+        h('button', { title: 'Turn a quarter turn to the left', onclick: turn(90) }, '⟲ 90°'),
+        h('button', { title: 'Turn a quarter turn to the right', onclick: turn(-90) }, '⟳ 90°'),
+        rots.includes('pitch') ? h('button', { title: 'Set tilt and roll back to zero', onclick: () => this.store.patch(id, { pitch: 0, roll: 0 }) }, 'Level') : null,
+      ),
+      h('p', { class: 'hint' }, 'Or press Rotate (E) and drag a ring in the 3D view. Hold Shift for 15° steps.'),
+    );
     return out;
   }
 
@@ -430,7 +497,8 @@ export class App {
         h('div', { class: 'chips' }, h('span', { class: 'lbl' }, 'Set height for'),
           ...([['16:9', 16 / 9], ['16:10', 1.6], ['4:3', 4 / 3], ['2.39:1', 2.39]] as [string, number][]).map(([label, a]) =>
             h('button', { onclick: () => { const s = this.store.item(id) as Screen; this.store.patch(id, { height: s.width / a }); } }, label))),
-        this.field<Screen>(id, { label: 'Gain', kind: 'num', min: 0.05, max: 10, step: 0.1, title: 'Screen gain. 1.0 is a matte white surface.', get: (s) => s.gain, set: (_s, v) => ({ gain: v }) }),
+        this.surfacePicker(id),
+        this.field<Screen>(id, { label: 'Gain', kind: 'num', min: 0.05, max: 10, step: 0.1, title: 'Screen gain on the projection axis. 1.0 is a matte white surface. Use the maker\'s figure if you have it.', get: (s) => s.gain, set: (_s, v) => ({ gain: v }) }),
         ...this.poseFields(id, { yLabel: 'Bottom edge' }),
       );
     } else if (it.type === 'box') {
@@ -609,6 +677,29 @@ export class App {
     this.view?.clearMarkers();
     this.banner.hidden = true;
     this.view?.sync();
+  }
+
+  /** Click a point; the item turns (and a projector also tilts) to point at it. */
+  private async aimAt(id: string) {
+    if (!this.view) return;
+    const start = this.store.item(id);
+    if (!start) return;
+    this.showBanner(start.type === 'projector'
+      ? 'Click where the projector should point: any surface, or the floor.'
+      : 'Click the point this should face: any surface, or the floor.');
+    const target = await this.view.pickPoint(id);
+    const it = this.store.item(id);
+    if (target && it) {
+      const a = aimAngles(it.position, target, it.yaw);
+      const r1 = (n: number) => Math.round(n * 10) / 10;
+      if (it.type === 'projector') this.store.patch(id, { yaw: r1(a.yaw), pitch: r1(a.pitch) });
+      else {
+        // Speaker grilles are on the +Z side; everything else faces −Z.
+        const flip = it.type === 'box' && it.kind === 'speaker' ? 180 : 0;
+        this.store.patch(id, { yaw: r1(((((a.yaw + flip + 180) % 360) + 360) % 360) - 180) });
+      }
+    }
+    this.endPick();
   }
 
   private async calibratePlot(id: string) {

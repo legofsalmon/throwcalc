@@ -17,6 +17,7 @@ way, and how bright it will be.
 - **Brightness** – lux, nits and foot-lamberts on the screen, including screen
   gain and stacked or overlapping projectors.
 - **Edge blends** – overlap width between projectors sharing a screen.
+- **Rotation** – in Rotate mode, drag the green (pan), red (tilt) or blue (roll) ring; each ring changes exactly one angle, snaps to 1° (15° with Shift) and shows the angle as you drag. Or use the sliders, quarter-turn and Level buttons, or "Aim at a point" and click where the projector should point.
 - **Fit tools** – "Fit with zoom + shift" (projector stays put) and "Move
   projector to fit" (lens settings stay put).
 - **Stage and lighting plots** – upload an image or PDF, calibrate its scale by
@@ -27,7 +28,7 @@ way, and how bright it will be.
   from any person in the scene.
 - **Save and share** – autosave, layout files, share links, PNG pictures and a
   plain-text report. Metres or feet. Undo and redo.
-- **Works offline** once it has been opened, and on phones and tablets.
+- **Works offline** once it has been opened, and on phones and tablets. Each new version is downloaded whole in the background and a "new version ready" notice offers to switch to it.
 
 ## Run it
 
