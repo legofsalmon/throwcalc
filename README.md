@@ -19,6 +19,7 @@ way, and how bright it will be.
 - **Edge blends** – overlap width between projectors sharing a screen.
 - **Measurements** – press + Measure (M) and click two points to leave a dimension on the model. Clicks snap to corners, screen centres, lenses and other measurements. Measurements show in every view, follow the unit setting, and are saved with the layout, share link and report.
 - **Multi-select, groups, copy and paste** – Shift-click (or Ctrl/Cmd-click) items in the 3D view or the list to select several, then move or rotate them as one. Ctrl+G groups them so one click picks the lot, Ctrl+Shift+G ungroups. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate, and paste works across browser tabs. Right-click (or long-press) an item in the list or the 3D view for the same commands.
+- **Your own picture on a projector** – in the projector panel choose an image or a video to project instead of the test pattern, fitted or cropped to the raster. Images are saved with the layout (not in share links). Video plays for the session only.
 - **Rotation** – in Rotate mode, drag the green (pan), red (tilt) or blue (roll) ring; each ring changes exactly one angle, snaps to 1° (15° with Shift) and shows the angle as you drag. Or use the sliders, quarter-turn and Level buttons, or "Aim at a point" and click where the projector should point.
 - **Fit tools** – "Fit with zoom + shift" (projector stays put) and "Move
   projector to fit" (lens settings stay put).

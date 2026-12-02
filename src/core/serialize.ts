@@ -44,6 +44,9 @@ function sanitizeItem(raw: any): Item | null {
         shiftHMax: num(raw.shiftHMax, d.shiftHMax, 0, 5),
         targetId: typeof raw.targetId === 'string' ? str(raw.targetId, '', 64) : null,
         showPattern: bool(raw.showPattern, true),
+        ...(typeof raw.image === 'string' && raw.image.length < 8e6 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(raw.image) ? { image: raw.image } : {}),
+        ...(raw.imageFit === 'fill' ? { imageFit: 'fill' as const } : {}),
+        ...(raw.showImage === true ? { showImage: true } : {}),
       });
     }
     case 'screen': {
@@ -91,10 +94,13 @@ export const sceneFromJson = (json: string): Scene => sanitizeScene(JSON.parse(j
 
 const round = (n: number) => Math.round(n * 1e5) / 1e5;
 
-/** Compact, URL-safe encoding for share links. Plot images are left out — they
- *  are far too large for a URL. */
+/** Compact, URL-safe encoding for share links. Plot and projector images are
+ *  left out — they are far too large for a URL. */
 export function encodeShare(scene: Scene): string {
-  const slim = { ...scene, items: scene.items.filter((i) => i.type !== 'plot') };
+  const slim = {
+    ...scene,
+    items: scene.items.filter((i) => i.type !== 'plot').map((i) => (i.type === 'projector' && i.image ? { ...i, image: undefined } : i)),
+  };
   const json = JSON.stringify(slim, (_k, v) => (typeof v === 'number' ? round(v) : v));
   const bytes = new TextEncoder().encode(json);
   let bin = '';

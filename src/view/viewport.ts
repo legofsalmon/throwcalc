@@ -44,6 +44,8 @@ export class Viewport {
   private shadowFloor!: THREE.Mesh;
   private lightKey = '';
   private textures = new Map<string, THREE.Texture>();
+  /** Videos loaded for this session, by projector id. Not saved with the layout. */
+  private videos = new Map<string, { el: HTMLVideoElement; url: string; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; name: string }>();
   private plotTextures = new Map<string, THREE.Texture>();
   private analysis: SceneAnalysis | null = null;
   private needsRender = true;
@@ -147,6 +149,7 @@ export class Viewport {
     this.resize();
     this.setView('3d');
     const loop = () => {
+      this.tickVideos();
       if (this.needsRender) {
         this.needsRender = false;
         this.scaleLabels();
@@ -595,14 +598,17 @@ export class Viewport {
       }
     }
     if (pos.length) {
+      const media = p.showImage ? this.mediaTexture(p) : null;
+      // Asked for a picture but none is loaded: fall back to the pattern.
+      const pattern = p.showPattern || (!!p.showImage && !media);
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
       geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
       const mat = new THREE.MeshBasicMaterial({
-        map: p.showPattern ? this.patternTexture(p) : null,
-        color: p.showPattern ? 0xffffff : new THREE.Color(p.color),
-        vertexColors: true, transparent: true, opacity: p.showPattern ? 0.92 : 0.5,
+        map: media ?? (pattern ? this.patternTexture(p) : null),
+        color: media || pattern ? 0xffffff : new THREE.Color(p.color),
+        vertexColors: true, transparent: true, opacity: media ? 0.96 : pattern ? 0.92 : 0.5,
         side: THREE.DoubleSide, depthWrite: false,
       });
       const m = new THREE.Mesh(geo, mat);
@@ -682,6 +688,96 @@ export class Viewport {
     t.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
     this.textures.set(key, t);
     return t;
+  }
+
+  /** Draw a picture or video frame into a canvas the shape of the projector's raster. */
+  private drawMedia(c: HTMLCanvasElement, src: CanvasImageSource, sw: number, sh: number, fill: boolean) {
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, c.width, c.height);
+    if (!sw || !sh) return;
+    const k = fill ? Math.max(c.width / sw, c.height / sh) : Math.min(c.width / sw, c.height / sh);
+    ctx.drawImage(src, (c.width - sw * k) / 2, (c.height - sh * k) / 2, sw * k, sh * k);
+  }
+
+  private mediaCanvas(p: Projector): HTMLCanvasElement {
+    const c = document.createElement('canvas');
+    c.width = 1280;
+    c.height = Math.max(2, Math.round(1280 / aspectOf(p)));
+    return c;
+  }
+
+  /** The projector's custom picture or video as a texture, or null when it has none. */
+  private mediaTexture(p: Projector): THREE.Texture | null {
+    const v = this.videos.get(p.id);
+    if (v) {
+      const h = Math.max(2, Math.round(v.canvas.width / aspectOf(p)));
+      if (v.canvas.height !== h) { v.canvas.height = h; v.tex.dispose(); }
+      v.canvas.dataset.fill = p.imageFit === 'fill' ? '1' : '';
+      this.drawMedia(v.canvas, v.el, v.el.videoWidth, v.el.videoHeight, p.imageFit === 'fill');
+      v.tex.needsUpdate = true;
+      return v.tex;
+    }
+    if (!p.image) return null;
+    const key = `img|${p.image.length}|${p.image.slice(-48)}|${p.imageFit ?? 'fit'}|${p.resX}x${p.resY}`;
+    let t = this.textures.get(key);
+    if (t) return t;
+    if (this.textures.size > 40) { for (const old of this.textures.values()) old.dispose(); this.textures.clear(); }
+    const c = this.mediaCanvas(p);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    const img = new Image();
+    const fill = p.imageFit === 'fill';
+    img.onload = () => { this.drawMedia(c, img, img.naturalWidth, img.naturalHeight, fill); tex.needsUpdate = true; this.requestRender(); };
+    img.src = p.image;
+    this.drawMedia(c, img, 0, 0, fill);
+    this.textures.set(key, tex);
+    return tex;
+  }
+
+  /** Play a video through a projector for this session, or pass null to remove it. */
+  setVideo(id: string, file: File | null) {
+    const old = this.videos.get(id);
+    if (old) {
+      old.el.pause();
+      old.el.removeAttribute('src');
+      URL.revokeObjectURL(old.url);
+      old.tex.dispose();
+      this.videos.delete(id);
+    }
+    const p = this.store.item(id);
+    if (file && p?.type === 'projector') {
+      const el = document.createElement('video');
+      const url = URL.createObjectURL(file);
+      el.muted = true;
+      el.loop = true;
+      el.playsInline = true;
+      el.src = url;
+      void el.play().catch(() => { /* shows the first frame once decoded */ });
+      const canvas = this.mediaCanvas(p);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      this.videos.set(id, { el, url, canvas, tex, name: file.name });
+    }
+    if (this.analysis) this.setAnalysis(this.analysis);
+    this.requestRender();
+  }
+
+  videoName(id: string): string | null {
+    return this.videos.get(id)?.name ?? null;
+  }
+
+  /** Copy the current frame of each video into its texture. */
+  private tickVideos() {
+    for (const [id, v] of this.videos) {
+      const p = this.store.item(id);
+      if (!p || p.type !== 'projector') { this.setVideo(id, null); continue; }
+      if (!p.showImage || !p.visible || v.el.readyState < 2) continue;
+      this.drawMedia(v.canvas, v.el, v.el.videoWidth, v.el.videoHeight, v.canvas.dataset.fill === '1');
+      v.tex.needsUpdate = true;
+      this.needsRender = true;
+    }
   }
 
   // ───────────────────────── picking ─────────────────────────

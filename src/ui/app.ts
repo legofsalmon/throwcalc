@@ -16,7 +16,7 @@ import { LIBRARY, findLens, findModel } from '../data/library';
 import { Store } from '../state/store';
 import { GizmoMode, ViewName, Viewport } from '../view/viewport';
 import { MenuEntry, ask, contextMenu, h, toast } from './dom';
-import { download, loadAutosave, loadPlotFile, pickFile, saveAutosave } from './files';
+import { download, loadAutosave, loadPlotFile, loadProjectorImage, pickFile, saveAutosave } from './files';
 
 type FieldKind = 'len' | 'deg' | 'pct' | 'num';
 
@@ -752,6 +752,34 @@ export class App {
     const colors = h('div', { class: 'swatches' }, PROJECTOR_COLORS.map((c) =>
       h('button', { class: 'swatch', style: { background: c }, title: 'Beam colour', onclick: () => this.store.patch(id, { color: c }) })));
 
+    const showSel = h('select', {
+      'aria-label': 'What the projector shows',
+      onchange: () => this.store.patch(id, { showPattern: showSel.value === 'pattern', showImage: showSel.value === 'image' }),
+    }, h('option', { value: 'pattern' }, 'Test pattern'), h('option', { value: 'image' }, 'Your image or video'), h('option', { value: 'plain' }, 'Plain light'));
+    const mediaFit = h('select', {
+      'aria-label': 'How the picture fits', title: 'Fit shows the whole picture with black bars. Fill crops it to cover the whole raster.',
+      onchange: () => this.store.patch(id, { imageFit: mediaFit.value === 'fill' ? 'fill' : 'fit' }),
+    }, h('option', { value: 'fit' }, 'Fit'), h('option', { value: 'fill' }, 'Fill'));
+    const clearBtn = h('button', {
+      title: 'Remove the picture or video from this projector.',
+      onclick: () => { this.view.setVideo(id, null); this.store.patch(id, { image: undefined, showImage: false, showPattern: true }); },
+    }, 'Remove');
+    const mediaNote = h('p', { class: 'hint' });
+    this.syncers.push(() => {
+      const x = this.store.item(id) as Projector | null;
+      if (!x) return;
+      const video = this.view.videoName(id);
+      showSel.value = x.showImage ? 'image' : x.showPattern ? 'pattern' : 'plain';
+      mediaFit.value = x.imageFit === 'fill' ? 'fill' : 'fit';
+      const has = !!video || !!x.image;
+      mediaFit.hidden = clearBtn.hidden = !has;
+      mediaNote.textContent = video
+        ? `Playing ${video}. Video stays on this device for this session and is not saved with the layout.`
+        : x.image ? 'Image saved with the layout. It is left out of share links to keep them short.'
+        : x.showImage ? 'No image chosen yet, so the test pattern is shown.' : '';
+      mediaNote.hidden = !mediaNote.textContent;
+    });
+
     return [
       h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Model'), modelSel),
       model ? h('p', { class: 'hint' }, 'Figures from the manufacturer’s spec sheet (', h('a', { href: model.source, target: '_blank', rel: 'noopener' }, 'source'), '). ', model.note ?? '') : null,
@@ -789,11 +817,37 @@ export class App {
         h('button', { class: 'primary', title: 'Leave the projector where it is. Turn it square to the screen, then zoom and shift the lens to fit.', onclick: () => this.fit(id, 'lens') }, 'Fit with zoom + shift'),
         h('button', { title: 'Keep the lens settings. Move the projector to the spot where the image fits.', onclick: () => this.fit(id, 'move') }, 'Move projector to fit'),
       ),
+      h('h4', {}, 'Picture'),
       h('div', { class: 'row-between' },
-        this.check<Projector>(id, 'Test pattern', (x) => x.showPattern, (v) => ({ showPattern: v })),
+        h('label', { class: 'field grow' }, h('span', { class: 'lbl' }, 'Show'), showSel),
         colors,
       ),
+      h('div', { class: 'buttons' },
+        h('button', { title: 'Project your own picture or video instead of the test pattern.', onclick: () => void this.chooseMedia(id) }, 'Choose image or video…'),
+        mediaFit,
+        clearBtn,
+      ),
+      mediaNote,
     ];
+  }
+
+  /** Pick a picture or video for a projector to show. */
+  private async chooseMedia(id: string) {
+    const file = await pickFile('image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.mov,.m4v');
+    if (!file || !this.store.item(id)) return;
+    try {
+      if (file.type.startsWith('video/') || /\.(mp4|m4v|mov|webm)$/i.test(file.name)) {
+        this.view.setVideo(id, file);
+        this.store.patch(id, { showImage: true, showPattern: false } as Partial<Item>);
+        toast('Video playing on the projector. It is not saved with the layout.');
+      } else {
+        const image = await loadProjectorImage(file);
+        this.view.setVideo(id, null);
+        this.store.patch(id, { image, showImage: true, showPattern: false } as Partial<Item>);
+      }
+    } catch {
+      toast('That file could not be opened as an image or video.', 'error');
+    }
   }
 
   private fit(id: string, how: 'lens' | 'move') {

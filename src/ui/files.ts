@@ -67,6 +67,21 @@ export async function loadPlotFile(file: File, page = 1): Promise<PlotImage> {
   return { dataUrl: canvas.toDataURL('image/jpeg', 0.88), width: canvas.width, height: canvas.height, pages };
 }
 
+/** Shrink a picture for a projector to show. Kept small so it can be saved with the layout. */
+export async function loadProjectorImage(file: File): Promise<string> {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bmp.width * k));
+  canvas.height = Math.max(1, Math.round(bmp.height * k));
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close();
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
+
 // ── Autosave (IndexedDB, because layouts with plots outgrow localStorage) ──
 
 const DB = 'throwcalc', STORE = 'kv', KEY = 'autosave';

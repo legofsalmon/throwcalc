@@ -6,8 +6,8 @@ import { prepare, rayFloor, raySolid } from '../src/core/intersect';
 import * as optics from '../src/core/optics';
 import { aimAngles, basisFromMatrix, eulerFromMatrix, rotationMatrix } from '../src/core/pose';
 import { carryAlong, cloneItems } from '../src/core/group';
-import { Scene, makeBox, makeMeasure, makePerson, makeProjector, makeScreen, measureLengths, personShape } from '../src/core/types';
-import { decodeShare, encodeShare, sceneFromJson, sceneToJson } from '../src/core/serialize';
+import { Projector, Scene, makeBox, makeMeasure, makePerson, makeProjector, makeScreen, measureLengths, personShape } from '../src/core/types';
+import { decodeShare, encodeShare, sanitizeScene, sceneFromJson, sceneToJson } from '../src/core/serialize';
 import { fmtLen, fromDisplay, toDisplay } from '../src/core/units';
 import { DEG, v3 } from '../src/core/vec';
 
@@ -435,5 +435,23 @@ describe('copies', () => {
     const scene: Scene = { version: 1, name: 't', units: 'm', items: [a, b] };
     expect(decodeShare(encodeShare(scene)).items.map((i) => i.groupId)).toEqual(['g1', 'g1']);
     expect(sceneFromJson(sceneToJson({ ...scene, items: [makeBox('box')] })).items[0]).not.toHaveProperty('groupId');
+  });
+});
+
+describe('projector images', () => {
+  const img = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+  it('keeps a valid image in a saved layout and drops it from share links', () => {
+    const p = makeProjector({ image: img, imageFit: 'fill', showImage: true });
+    const scene: Scene = { version: 1, name: 't', units: 'm', items: [p] };
+    const back = sceneFromJson(sceneToJson(scene)).items[0] as Projector;
+    expect(back.image).toBe(img);
+    expect(back.imageFit).toBe('fill');
+    expect(back.showImage).toBe(true);
+    const shared = decodeShare(encodeShare(scene)).items[0] as Projector;
+    expect(shared.image).toBeUndefined();
+  });
+  it('rejects anything that is not an image data URL', () => {
+    const raw = { version: 1, items: [{ ...makeProjector(), image: 'javascript:alert(1)' }, { ...makeProjector(), image: 'data:text/html;base64,AAAA' }] };
+    for (const it of sanitizeScene(raw).items) expect((it as Projector).image).toBeUndefined();
   });
 });

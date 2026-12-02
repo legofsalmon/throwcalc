@@ -34,6 +34,12 @@ export interface Projector extends Base {
   /** Screen the fit tools and read-outs refer to; null = whichever it lights most. */
   targetId: string | null;
   showPattern: boolean;
+  /** Custom picture to project instead of the test pattern (JPEG/PNG/WebP data URL). */
+  image?: string;
+  /** How the picture sits in the projector's raster: letterboxed, or cropped to fill. */
+  imageFit?: 'fit' | 'fill';
+  /** Show the custom picture (or a video loaded for this session) instead of the pattern. */
+  showImage?: boolean;
 }
 
 /** Flat projection surface. `position` is the centre of the bottom edge; the

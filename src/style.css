@@ -181,3 +181,4 @@ dialog.ask label { display: flex; flex-direction: column; gap: 6px; color: var(-
 .context-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; width: auto; }
 .item-row { -webkit-touch-callout: none; user-select: none; }
 @media (pointer: coarse) { .context-menu kbd { display: none; } .context-menu button { padding: 10px 12px; } }
+.field.grow { flex: 1; }
