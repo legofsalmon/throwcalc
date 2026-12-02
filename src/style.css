@@ -169,3 +169,15 @@ dialog.ask label { display: flex; flex-direction: column; gap: 6px; color: var(-
 .measure-readout .kv { display: flex; justify-content: space-between; gap: 12px; }
 .measure-readout .kv span { color: var(--muted); }
 .measure-readout .kv b { font-variant-numeric: tabular-nums; }
+
+/* Multi-select, groups and the context menu. */
+.item-row.selected.primary { box-shadow: inset 3px 0 0 var(--accent); }
+.group-tag { font-size: 11px; font-weight: 600; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; line-height: 16px; }
+.context-menu { z-index: 70; min-width: 210px; }
+.context-menu button { display: flex; justify-content: space-between; align-items: center; gap: 18px; }
+.context-menu button:disabled { opacity: 0.45; }
+.context-menu button.danger { color: var(--err); }
+.context-menu kbd { font: inherit; font-size: 11px; color: var(--muted); }
+.context-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; width: auto; }
+.item-row { -webkit-touch-callout: none; user-select: none; }
+@media (pointer: coarse) { .context-menu kbd { display: none; } .context-menu button { padding: 10px 12px; } }

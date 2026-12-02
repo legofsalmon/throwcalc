@@ -133,6 +133,7 @@ export function boxModel(b: Box): Model {
   if (b.kind === 'truss') objects = truss(w, h, d, color);
   else if (b.kind === 'speaker') objects = speaker(w, h, d, color);
   else if (b.kind === 'monitor') objects = monitor(w, h, d, color);
+  else if (b.kind === 'micstand' || b.kind === 'micflowers') objects = micStand(w, h, d, color, b.kind === 'micflowers');
   else if (b.kind === 'riser') objects = riser(w, h, d, color);
   else {
     const geo = box(w, h, d, 0, h / 2, 0);
@@ -258,6 +259,98 @@ function monitor(w: number, h: number, d: number, color: THREE.ColorRepresentati
     mesh(grille, std(0x0a0b0d, 0.6, 0.6), false),
     mesh(drivers, std(0x23262c, 0.45, 0.5), false),
   ];
+}
+
+/**
+ * Microphone stand with a short boom, the mic pointing upstage (−Z) at a performer standing behind it.
+ * With `flowers`, a garland winds up the pole and along the boom. It is hit-tested as its bounding
+ * box, which is generous for the bare stand and about right for the flowers.
+ */
+function micStand(w: number, h: number, d: number, color: THREE.ColorRepresentation, flowers: boolean): THREE.Object3D[] {
+  const foot = Math.min(w, d);
+  const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  const solid = (a: THREE.Vector3, b: THREE.Vector3, r: number, seg = 10) => {
+    const dir = b.clone().sub(a);
+    const g = new THREE.CylinderGeometry(r, r, dir.length(), seg);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(Y, dir.clone().normalize()));
+    const m = a.clone().add(b).multiplyScalar(0.5);
+    return g.translate(m.x, m.y, m.z);
+  };
+  const pivot = V(0, h * 0.86, 0);
+  const boomBack = V(0, h * 0.8, Math.min(0.12, d * 0.3));
+  const boomTip = V(0, h * 0.95, -Math.min(0.2, d * 0.36));
+  const along = boomTip.clone().sub(boomBack).normalize();
+  const rPole = Math.min(0.011, foot * 0.05);
+  const metal: THREE.BufferGeometry[] = [
+    new THREE.CylinderGeometry(foot * 0.42, foot * 0.44, 0.018, 32).translate(0, 0.009, 0), // weighted round base
+    solid(V(0, 0.018, 0), pivot, rPole),
+    solid(V(0, h * 0.5, 0), V(0, h * 0.56, 0), rPole * 1.9), // height clutch
+    new THREE.SphereGeometry(rPole * 2.2, 12, 8).translate(pivot.x, pivot.y, pivot.z), // boom clamp
+    solid(boomBack, boomTip, rPole * 0.75),
+    new THREE.SphereGeometry(rPole * 1.6, 10, 8).translate(boomBack.x, boomBack.y, boomBack.z), // counterweight
+  ];
+  // Microphone on the boom tip: body then grille, pointing along the boom.
+  const micStart = boomTip.clone().addScaledVector(along, -0.03);
+  const micEnd = boomTip.clone().addScaledVector(along, Math.min(0.11, d * 0.2));
+  const mic = [
+    solid(micStart, micEnd, 0.016, 14),
+    new THREE.SphereGeometry(0.026, 16, 12).translate(micEnd.x, micEnd.y, micEnd.z),
+  ];
+  const out: THREE.Object3D[] = [
+    mesh(merge(metal), std(color, 0.35, 0.85)),
+    mesh(merge(mic), std(0x3a3d44, 0.4, 0.8)),
+    pickBox(w, h, d, h / 2),
+  ];
+  if (!flowers) return out;
+
+  // A fixed pseudo-random sequence, so the garland looks the same every time it is drawn.
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const petals = [0xf472b6, 0xfde68a, 0xffffff, 0xfb7185, 0xc084fc, 0xfdba74];
+  const parts: THREE.BufferGeometry[] = [];
+  const paint = (g: THREE.BufferGeometry, hex: number) => {
+    const c = new THREE.Color(hex);
+    const n = g.getAttribute('position').count;
+    const col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    return g;
+  };
+  const maxR = foot / 2;
+  const bloom = (p: THREE.Vector3, size: number) => {
+    // Keep every bloom inside the item's bounds.
+    const s = Math.min(size, maxR * 0.45);
+    const flat = Math.hypot(p.x, p.z);
+    const lim = maxR - s;
+    if (flat > lim && flat > 0) { p.x *= lim / flat; p.z *= lim / flat; }
+    p.y = Math.min(h - s, Math.max(s, p.y));
+    const head = new THREE.IcosahedronGeometry(s, 1).scale(1, 0.75, 1).translate(p.x, p.y, p.z);
+    parts.push(paint(head, petals[Math.floor(rnd() * petals.length)]));
+    parts.push(paint(new THREE.SphereGeometry(s * 0.35, 8, 6).translate(p.x, p.y + s * 0.55, p.z), 0xfacc15));
+    const leaf = new THREE.SphereGeometry(s * 0.9, 8, 6).scale(1.3, 0.25, 0.7).rotateY(rnd() * Math.PI).translate(p.x, p.y - s * 0.6, p.z);
+    parts.push(paint(leaf, rnd() > 0.5 ? 0x4d7c0f : 0x3f6212));
+  };
+  // Spiral up the pole.
+  const turns = 4.5, count = 46;
+  for (let i = 0; i < count; i++) {
+    const t = i / (count - 1);
+    const a = t * turns * Math.PI * 2 + rnd() * 0.6;
+    const r = maxR * (0.28 + 0.3 * rnd());
+    bloom(V(Math.cos(a) * r, h * (0.22 + 0.62 * t) + (rnd() - 0.5) * 0.03, Math.sin(a) * r), 0.035 + rnd() * 0.022);
+  }
+  // Along the boom, stopping short of the microphone.
+  for (let i = 0; i < 12; i++) {
+    const p = boomBack.clone().lerp(boomTip, 0.05 + 0.8 * (i / 11));
+    const a = rnd() * Math.PI * 2, r = 0.03 + rnd() * 0.035;
+    bloom(p.add(V(Math.cos(a) * r, Math.sin(a) * r * 0.8, 0)), 0.03 + rnd() * 0.018);
+  }
+  // A fuller posy where the boom meets the pole.
+  for (let i = 0; i < 10; i++) {
+    const a = rnd() * Math.PI * 2, r = maxR * (0.15 + 0.4 * rnd());
+    bloom(V(Math.cos(a) * r, pivot.y + (rnd() - 0.6) * 0.14, Math.sin(a) * r), 0.045 + rnd() * 0.02);
+  }
+  out.push(mesh(merge(parts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 })));
+  return out;
 }
 
 /** Stage deck: a dark deck surface with edge trim over a set-back skirt. */

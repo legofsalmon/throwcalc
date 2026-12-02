@@ -53,6 +53,8 @@ export class Viewport {
   mode: GizmoMode = 'translate';
   showBeams = true;
   showLabels = true;
+  /** Called for a right-click or long press: the item under the pointer (or null) and where. */
+  onContext: ((id: string | null, x: number, y: number) => void) | null = null;
 
   constructor(private container: HTMLElement, private store: Store) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -296,7 +298,7 @@ export class Viewport {
       e.group.position.set(it.position.x, it.position.y, it.position.z);
       e.group.rotation.set(it.pitch * DEG, it.yaw * DEG, it.roll * DEG, 'YXZ');
       e.group.visible = it.visible;
-      e.outline.visible = it.id === this.store.selectedId;
+      e.outline.visible = this.store.isSelected(it.id);
       // A measurement's label is the measurement, so it stays on when name labels are hidden.
       if (e.label) e.label.visible = this.showLabels || it.type === 'measure';
     }
@@ -341,15 +343,10 @@ export class Viewport {
     const obj = this.gizmo.object;
     if (!obj) return;
     const id = obj.userData.id as string;
-    obj.rotation.reorder('YXZ');
     this.store.patch(
       id,
-      {
-        position: { x: round(obj.position.x), y: round(obj.position.y), z: round(obj.position.z) },
-        pitch: round(obj.rotation.x / DEG, 2),
-        yaw: round(obj.rotation.y / DEG, 2),
-        roll: round(obj.rotation.z / DEG, 2),
-      },
+      // The arrows only move things; turning is done with the rings.
+      { position: { x: round(obj.position.x), y: round(obj.position.y), z: round(obj.position.z) } },
       false,
     );
   }
@@ -744,19 +741,65 @@ export class Viewport {
         return;
       }
 
-      const hits = ray.intersectObjects(this.items.children, true).filter((h) => !h.object.userData.noPick && !h.object.userData.locked && h.object.visible);
-      let id: string | null = null;
-      for (const h of hits) {
-        let o: THREE.Object3D | null = h.object;
-        while (o && !o.userData.id) o = o.parent;
-        if (!o || !o.visible) continue;
-        const hitId = o.userData.id as string;
-        if (id === null) id = hitId;
-        // Measurements are drawn on top of everything, so they are also picked first.
-        if (this.store.item(hitId)?.type === 'measure') { id = hitId; break; }
-      }
-      this.store.select(id);
+      const id = this.idAt(e.clientX, e.clientY);
+      // Shift, Ctrl or Cmd adds to (or removes from) the selection; a plain click on empty space clears it.
+      const more = e.shiftKey || e.ctrlKey || e.metaKey;
+      if (more) { if (id) this.store.select(id, 'toggle'); } else this.store.select(id);
     });
+
+    // Context menu: right-click without dragging (a right-drag pans), or a long press on touch.
+    let rightDown: { x: number; y: number } | null = null;
+    let press: { x: number; y: number; timer: number } | null = null;
+    const cancelPress = () => { if (press) { clearTimeout(press.timer); press = null; } };
+    el.addEventListener('pointerdown', (e) => {
+      cancelPress();
+      if (e.pointerType === 'mouse') {
+        rightDown = e.button === 2 ? { x: e.clientX, y: e.clientY } : null;
+        return;
+      }
+      if (!e.isPrimary) return;
+      const at = { x: e.clientX, y: e.clientY };
+      press = {
+        ...at,
+        timer: window.setTimeout(() => {
+          press = null;
+          if (this.dragging || this.pickRequest) return;
+          down = null; // the release that follows must not count as a click
+          this.onContext?.(this.idAt(at.x, at.y), at.x, at.y);
+        }, 550),
+      };
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) cancelPress();
+    });
+    el.addEventListener('pointercancel', cancelPress);
+    el.addEventListener('pointerup', (e) => {
+      cancelPress();
+      if (e.pointerType !== 'mouse' || e.button !== 2 || !rightDown) return;
+      const moved = Math.hypot(e.clientX - rightDown.x, e.clientY - rightDown.y);
+      rightDown = null;
+      if (moved <= 5 && !this.pickRequest) this.onContext?.(this.idAt(e.clientX, e.clientY), e.clientX, e.clientY);
+    });
+  }
+
+  /** The item under a point on screen, or null. */
+  private idAt(clientX: number, clientY: number): string | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.camera);
+    const hits = ray.intersectObjects(this.items.children, true).filter((h) => !h.object.userData.noPick && !h.object.userData.locked && h.object.visible);
+    let id: string | null = null;
+    for (const h of hits) {
+      let o: THREE.Object3D | null = h.object;
+      while (o && !o.userData.id) o = o.parent;
+      if (!o || !o.visible) continue;
+      const hitId = o.userData.id as string;
+      if (id === null) id = hitId;
+      // Measurements are drawn on top of everything, so they are also picked first.
+      if (this.store.item(hitId)?.type === 'measure') { id = hitId; break; }
+    }
+    return id;
   }
 
   /** Ask the user to click a point on a plot. Resolves null if cancelled. */

@@ -5,6 +5,7 @@ import { fitKeepingPosition, fitMovingProjector, fittedImageSize } from '../src/
 import { prepare, rayFloor, raySolid } from '../src/core/intersect';
 import * as optics from '../src/core/optics';
 import { aimAngles, basisFromMatrix, eulerFromMatrix, rotationMatrix } from '../src/core/pose';
+import { carryAlong, cloneItems } from '../src/core/group';
 import { Scene, makeBox, makeMeasure, makePerson, makeProjector, makeScreen, measureLengths, personShape } from '../src/core/types';
 import { decodeShare, encodeShare, sceneFromJson, sceneToJson } from '../src/core/serialize';
 import { fmtLen, fromDisplay, toDisplay } from '../src/core/units';
@@ -370,5 +371,69 @@ describe('measurements', () => {
     expect(withM.projectors[proj.id].fractions).toEqual(base.projectors[proj.id].fractions);
     expect(base.projectors[proj.id].fractions.target).toBeGreaterThan(0.9);
     expect(withM.warnings.length).toBe(base.warnings.length);
+  });
+});
+
+describe('moving a selection together', () => {
+  const a = makeBox('box', { position: v3(0, 0, 0) });
+  const b = makeProjector({ position: v3(2, 1, 0), yaw: 10 });
+  const p = makePerson({ position: v3(0, 0, -3) });
+  const m = makeMeasure({ position: v3(1, 0, 0), delta: v3(1, 0, 0) });
+  const other = makeBox('box', { position: v3(9, 9, 9) });
+  const all = [a, b, p, m, other];
+  const ids = [a.id, b.id, p.id, m.id];
+  const get = <T,>(items: unknown[], it: { id: string }) => (items as { id: string }[]).find((i) => i.id === it.id) as T;
+
+  it('translates the others by the same amount and leaves the rest alone', () => {
+    const out = carryAlong(all, a.id, ids, a, { ...a, position: v3(1, 2, 3) });
+    expect(get<typeof b>(out, b).position).toEqual(v3(3, 3, 3));
+    expect(get<typeof b>(out, b).yaw).toBe(10);
+    expect(get<typeof m>(out, m).delta).toEqual(v3(1, 0, 0));
+    expect(get<typeof other>(out, other)).toBe(other);
+  });
+
+  it('pans the others about the moved item as one rigid body', () => {
+    const out = carryAlong(all, a.id, ids, a, { ...a, yaw: 90 });
+    // +90° pan is counter-clockwise from above: +X goes to −Z, −Z goes to −X.
+    const b2 = get<typeof b>(out, b);
+    expect(b2.position.x).toBeCloseTo(0, 4); expect(b2.position.y).toBeCloseTo(1, 4); expect(b2.position.z).toBeCloseTo(-2, 4);
+    expect(b2.yaw).toBeCloseTo(100, 3); expect(b2.pitch).toBeCloseTo(0, 3); expect(b2.roll).toBeCloseTo(0, 3);
+    const p2 = get<typeof p>(out, p);
+    expect(p2.position.x).toBeCloseTo(-3, 4); expect(p2.position.z).toBeCloseTo(0, 4); expect(p2.yaw).toBeCloseTo(90, 3);
+    const m2 = get<typeof m>(out, m);
+    expect(m2.delta.x).toBeCloseTo(0, 4); expect(m2.delta.z).toBeCloseTo(-1, 4);
+  });
+
+  it('keeps relative orientation when tilting, and keeps people upright', () => {
+    const out = carryAlong(all, a.id, ids, a, { ...a, pitch: 30 });
+    const b2 = get<typeof b>(out, b);
+    const want = (() => { const R = rotationMatrix(0, 30, 0); const r = rotationMatrix(10, 0, 0); const o: number[] = []; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) o.push(R[i * 3] * r[j] + R[i * 3 + 1] * r[3 + j] + R[i * 3 + 2] * r[6 + j]); return o; })();
+    const got = rotationMatrix(b2.yaw, b2.pitch, b2.roll);
+    got.forEach((v, i) => expect(v).toBeCloseTo(want[i], 4));
+    const p2 = get<typeof p>(out, p);
+    expect(p2.pitch).toBe(0); expect(p2.roll).toBe(0);
+  });
+});
+
+describe('copies', () => {
+  it('get new ids and names, keep groups together and re-point projectors at copied screens', () => {
+    const screen = { ...makeScreen({ name: 'Screen' }), groupId: 'g1' };
+    const proj = { ...makeProjector({ name: 'Projector', targetId: screen.id }), groupId: 'g1' };
+    const lone = { ...makeBox('box', { name: 'Set piece 2' }), groupId: 'g2' };
+    const copies = cloneItems([screen, proj, lone], [screen, proj, lone], v3(0.5, 0, 0));
+    expect(new Set([...copies, screen, proj, lone].map((i) => i.id)).size).toBe(6);
+    expect(copies.map((c) => c.name)).toEqual(['Screen 2', 'Projector 2', 'Set piece 3']);
+    expect(copies[0].groupId).toBeTruthy();
+    expect(copies[0].groupId).not.toBe('g1');
+    expect(copies[1].groupId).toBe(copies[0].groupId);
+    expect(copies[2].groupId).toBeUndefined();
+    expect((copies[1] as typeof proj).targetId).toBe(copies[0].id);
+    expect(copies[0].position.x).toBeCloseTo(screen.position.x + 0.5, 12);
+  });
+  it('groups survive saving and share links', () => {
+    const a = { ...makeBox('box'), groupId: 'g1' }, b = { ...makeBox('box'), groupId: 'g1' };
+    const scene: Scene = { version: 1, name: 't', units: 'm', items: [a, b] };
+    expect(decodeShare(encodeShare(scene)).items.map((i) => i.groupId)).toEqual(['g1', 'g1']);
+    expect(sceneFromJson(sceneToJson({ ...scene, items: [makeBox('box')] })).items[0]).not.toHaveProperty('groupId');
   });
 });

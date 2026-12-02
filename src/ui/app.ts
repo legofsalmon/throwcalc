@@ -1,20 +1,21 @@
 import { SceneAnalysis, analyzeScene } from '../core/analysis';
 import { demoScene } from '../core/demo';
+import { cloneItems } from '../core/group';
 import { FitMode, fitKeepingPosition, fitMovingProjector } from '../core/fit';
 import * as optics from '../core/optics';
 import { aimAngles, poseMatrix } from '../core/pose';
 import { SURFACE_PRESETS } from '../data/surfaces';
-import { decodeShare, encodeShare, sceneFromJson, sceneToJson } from '../core/serialize';
+import { decodeShare, encodeShare, sanitizeScene, sceneFromJson, sceneToJson } from '../core/serialize';
 import {
   BOX_PRESETS, BoxKind, GENERIC_LENSES, Item, Measure, PROJECTOR_COLORS, Person, Plot, Projector, RESOLUTIONS, Scene, Screen,
-  aspectOf, makeBox, makeMeasure, makePerson, measureLengths, makePlot, makeProjector, makeScreen, newId, personShape, plotHeight,
+  aspectOf, makeBox, makeMeasure, makePerson, measureLengths, makePlot, makeProjector, makeScreen, personShape, plotHeight,
 } from '../core/types';
 import { Units, fmtArea, fmtDiagonalInches, fmtLen, fmtNum, fmtPct, fmtSmall, fromDisplay, toDisplay } from '../core/units';
 import { DEG, add, dist, mulMV, sub, scale as vscale, v3 } from '../core/vec';
 import { LIBRARY, findLens, findModel } from '../data/library';
 import { Store } from '../state/store';
 import { GizmoMode, ViewName, Viewport } from '../view/viewport';
-import { ask, h, toast } from './dom';
+import { MenuEntry, ask, contextMenu, h, toast } from './dom';
 import { download, loadAutosave, loadPlotFile, pickFile, saveAutosave } from './files';
 
 type FieldKind = 'len' | 'deg' | 'pct' | 'num';
@@ -63,6 +64,7 @@ export class App {
       viewportEl.append(h('div', { class: 'no-webgl' }, 'This browser could not start WebGL, which the 3D view needs. The calculator panel still works.'));
       console.error(e);
     }
+    if (this.view) this.view.onContext = (id, x, y) => this.openContextMenu(id, x, y);
     this.store.onCommit = (s) => void saveAutosave(sceneToJson(s));
     this.store.subscribe(() => this.refresh());
     this.buildTopbar();
@@ -84,6 +86,7 @@ export class App {
     const sel = this.store.selected;
     const key = [
       this.store.selectedId, scene.units, scene.items.map((i) => i.id + i.type).join(','),
+      this.store.selectedIds.length, this.store.selectedItems.some((i) => i.groupId),
       sel?.type === 'projector' ? [sel.modelId, sel.lensId, sel.zoomMin, sel.zoomMax, sel.shiftVMax, sel.shiftHMax, sel.resX, sel.resY].join('|') : '',
       sel?.type === 'plot' ? sel.locked : '',
       scene.items.filter((i) => i.type === 'screen').map((i) => i.name).join(','),
@@ -219,7 +222,13 @@ export class App {
         this.store.redo();
       } else if (typing || document.querySelector('dialog[open]')) return;
       else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); this.duplicate(); }
-      else if (e.key === 'Delete' || e.key === 'Backspace') { if (this.store.selectedId) this.store.remove(this.store.selectedId); }
+      else if (mod && e.key.toLowerCase() === 'c') { if (!String(getSelection() ?? '')) this.copy(); }
+      else if (mod && e.key.toLowerCase() === 'x') { if (this.copy()) this.deleteSelected(); }
+      else if (mod && e.key.toLowerCase() === 'v') this.paste();
+      else if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); this.store.selectMany(this.store.scene.items.filter((i) => i.visible && !(i.type === 'plot' && i.locked)).map((i) => i.id)); }
+      else if (mod && e.key.toLowerCase() === 'g') { e.preventDefault(); e.shiftKey ? this.store.ungroupSelected() : this.store.groupSelected(); }
+      else if (mod) return;
+      else if (e.key === 'Delete' || e.key === 'Backspace') this.deleteSelected();
       else if (e.key === 'Escape') { this.endPick(); this.store.select(null); }
       else if (e.key.toLowerCase() === 'w') this.setMode('translate');
       else if (e.key.toLowerCase() === 'e') this.setMode('rotate');
@@ -269,7 +278,7 @@ export class App {
     this.endPick();
     const r = (n: number) => Math.round(n * 1e4) / 1e4;
     const patch = { position: { x: r(a.x), y: r(a.y), z: r(a.z) }, delta: { x: r(b.x - a.x), y: r(b.y - a.y), z: r(b.z - a.z) } };
-    if (id && this.store.item(id)) this.store.patch(id, patch as Partial<Item>);
+    if (id && this.store.item(id)) this.store.patch(id, patch as Partial<Item>, true, true);
     else this.store.add(makeMeasure({ name: this.uniqueName('Measurement'), ...patch }));
   }
 
@@ -295,11 +304,85 @@ export class App {
     }
   }
 
+  // ───────────────────────── selection actions ─────────────────────────
+
   private duplicate() {
-    const it = this.store.selected;
-    if (!it) return;
-    this.store.add({ ...it, id: newId(it.type.slice(0, 3)), name: this.uniqueName(it.name), position: { ...it.position, x: it.position.x + 0.5 } } as Item);
+    const items = this.store.selectedItems;
+    if (items.length) this.store.addMany(cloneItems(items, this.store.scene.items, v3(0.5, 0, 0)));
   }
+
+  private deleteSelected() {
+    this.store.removeMany(this.store.selectedIds);
+  }
+
+  /** Copy the selection. It is kept in this tab and in local storage, so it can be pasted into another Throw Calc tab. */
+  private copy(): boolean {
+    const items = this.store.selectedItems;
+    if (!items.length) return false;
+    this.clipboard = { items: structuredClone(items), pastes: 0 };
+    try {
+      // Plot images are too big for local storage; they still paste within this tab.
+      const json = JSON.stringify({ at: Date.now(), items: items.filter((i) => i.type !== 'plot') });
+      this.clipboardSeen = json;
+      localStorage.setItem(CLIPBOARD_KEY, json);
+    } catch { /* storage full or blocked: in-tab paste still works */ }
+    toast(items.length === 1 ? `Copied ${items[0].name}.` : `Copied ${items.length} items.`);
+    return true;
+  }
+
+  private paste() {
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(CLIPBOARD_KEY); } catch { /* blocked */ }
+    if (stored && stored !== this.clipboardSeen) {
+      // Something was copied in another Throw Calc tab since our own last copy.
+      this.clipboardSeen = stored;
+      try {
+        const items = sanitizeScene({ items: JSON.parse(stored).items }).items;
+        if (items.length) this.clipboard = { items, pastes: 0 };
+      } catch { /* not ours */ }
+    }
+    const clip = this.clipboard;
+    if (!clip || !clip.items.length) { toast('Nothing to paste yet. Copy an item first.', 'error'); return; }
+    clip.pastes++;
+    // Each paste steps a little further so copies do not stack exactly on top of each other.
+    this.store.addMany(cloneItems(clip.items, this.store.scene.items, v3(0.5 * clip.pastes, 0, 0.5 * clip.pastes)));
+  }
+
+  /** Right-click / long-press menu for an item (or for empty space when id is null). */
+  private openContextMenu(id: string | null, x: number, y: number) {
+    const store = this.store;
+    if (id && !store.isSelected(id)) store.select(id);
+    const items = id ? store.selectedItems : [];
+    const n = items.length;
+    const what = n > 1 ? ` ${n} items` : '';
+    const entries: (MenuEntry | 'sep')[] = [];
+    if (n) {
+      entries.push(
+        { label: `Duplicate${what}`, hint: 'Ctrl+D', run: () => this.duplicate() },
+        { label: `Copy${what}`, hint: 'Ctrl+C', run: () => void this.copy() },
+        { label: `Cut${what}`, hint: 'Ctrl+X', run: () => { if (this.copy()) this.deleteSelected(); } },
+      );
+    }
+    entries.push({ label: 'Paste', hint: 'Ctrl+V', run: () => this.paste() });
+    if (n) {
+      const grouped = items.some((i) => i.groupId);
+      const allHidden = items.every((i) => !i.visible);
+      entries.push('sep');
+      if (n > 1) entries.push({ label: 'Group', hint: 'Ctrl+G', run: () => store.groupSelected() });
+      if (grouped) entries.push({ label: 'Ungroup', hint: 'Ctrl+Shift+G', run: () => store.ungroupSelected() });
+      entries.push({
+        label: allHidden ? 'Show' : 'Hide',
+        run: () => store.update((s) => ({ ...s, items: s.items.map((i) => (store.isSelected(i.id) ? { ...i, visible: allHidden } : i)) })),
+      });
+      entries.push('sep', { label: `Delete${what}`, hint: 'Del', danger: true, run: () => this.deleteSelected() });
+    } else {
+      entries.push({ label: 'Select all', hint: 'Ctrl+A', run: () => store.selectMany(store.scene.items.filter((i) => i.visible).map((i) => i.id)) });
+    }
+    contextMenu(x, y, entries);
+  }
+
+  private clipboard: { items: Item[]; pastes: number } | null = null;
+  private clipboardSeen: string | undefined;
 
   // ───────────────────────── files and sharing ─────────────────────────
 
@@ -334,6 +417,9 @@ export class App {
 
   // ───────────────────────── item list ─────────────────────────
 
+  private pressTimer = 0;
+  private suppressClick = false;
+
   private buildList() {
     const scene = this.store.scene;
     const worst = new Map<string, string>();
@@ -341,6 +427,8 @@ export class App {
       const cur = worst.get(w.itemId);
       if (w.level === 'error' || (w.level === 'warn' && cur !== 'error')) worst.set(w.itemId, w.level);
     }
+    const groupNumbers = new Map<string, number>();
+    for (const it of scene.items) if (it.groupId && !groupNumbers.has(it.groupId)) groupNumbers.set(it.groupId, groupNumbers.size + 1);
     const nameInput = h('input', {
       class: 'scene-name', value: scene.name, 'aria-label': 'Layout name',
       onchange: (e: Event) => this.store.update((s) => ({ ...s, name: (e.target as HTMLInputElement).value || 'Untitled layout' })),
@@ -350,9 +438,27 @@ export class App {
     this.listEl.replaceChildren(
       nameInput,
       ...scene.items.map((it): HTMLElement =>
-        h('div', { class: `item-row${it.id === this.store.selectedId ? ' selected' : ''}${it.visible ? '' : ' hidden-item'}`, onclick: () => this.store.select(it.id) },
+        h('div', {
+          class: `item-row${this.store.isSelected(it.id) ? ' selected' : ''}${it.id === this.store.selectedId && this.store.selectedIds.length > 1 ? ' primary' : ''}${it.visible ? '' : ' hidden-item'}`,
+          onclick: (e: MouseEvent) => {
+            if (this.suppressClick) { this.suppressClick = false; return; }
+            this.store.select(it.id, e.shiftKey || e.ctrlKey || e.metaKey ? 'toggle' : 'set');
+          },
+          oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.openContextMenu(it.id, e.clientX, e.clientY); },
+          // iOS does not send contextmenu for a long press, so time it ourselves.
+          onpointerdown: (e: PointerEvent) => {
+            if (e.pointerType === 'mouse') return;
+            clearTimeout(this.pressTimer);
+            const { clientX, clientY } = e;
+            this.pressTimer = window.setTimeout(() => { this.suppressClick = true; this.openContextMenu(it.id, clientX, clientY); }, 550);
+          },
+          onpointerup: () => clearTimeout(this.pressTimer),
+          onpointercancel: () => clearTimeout(this.pressTimer),
+          onpointermove: (e: PointerEvent) => { if (Math.abs(e.movementX) + Math.abs(e.movementY) > 6) clearTimeout(this.pressTimer); },
+        },
           h('span', { class: 'icon', style: it.type === 'projector' ? { color: it.color } : {} }, ICONS[it.type]),
           h('span', { class: 'name' }, it.name),
+          it.groupId ? h('span', { class: 'group-tag', title: 'In a group: selected, moved and turned together' }, `G${groupNumbers.get(it.groupId)}`) : null,
           worst.has(it.id) ? h('span', { class: `dot ${worst.get(it.id)}`, title: worst.get(it.id) === 'error' ? 'Has problems' : 'Has warnings' }) : null,
           h('button', {
             class: 'eye', title: it.visible ? 'Hide (ignored by the calculation)' : 'Show',
@@ -571,11 +677,23 @@ export class App {
         ...this.poseFields(id, { yLabel: 'Height' }),
       );
     }
+    const many = this.store.selectedIds.length;
     body.push(h('div', { class: 'buttons end' },
-      h('button', { onclick: () => this.duplicate(), title: 'Duplicate (Ctrl+D)' }, 'Duplicate'),
-      h('button', { class: 'danger', onclick: () => this.store.remove(id), title: 'Delete (Del)' }, 'Delete'),
+      h('button', { onclick: () => this.duplicate(), title: 'Duplicate (Ctrl+D)' }, many > 1 ? `Duplicate ${many}` : 'Duplicate'),
+      h('button', { class: 'danger', onclick: () => this.deleteSelected(), title: 'Delete (Del)' }, many > 1 ? `Delete ${many}` : 'Delete'),
     ));
-    this.inspectorEl.replaceChildren(h('section', { class: 'card' }, h('h3', {}, ICONS[it.type], ' ', typeLabel(it)), ...body));
+    const grouped = this.store.selectedItems.some((i) => i.groupId);
+    const selectionCard = many > 1 || grouped
+      ? h('section', { class: 'card selection-card' },
+        h('h3', {}, many > 1 ? `${many} items selected` : 'Group'),
+        h('p', { class: 'hint' }, 'Moving or turning one of them carries the rest along. The settings below are for ', h('b', {}, it.name), '. Shift-click to add or remove items.'),
+        h('div', { class: 'buttons' },
+          many > 1 ? h('button', { class: grouped ? '' : 'primary', title: 'Keep these together (Ctrl+G)', onclick: () => this.store.groupSelected() }, 'Group') : null,
+          grouped ? h('button', { title: 'Split the group back into separate items (Ctrl+Shift+G)', onclick: () => this.store.ungroupSelected() }, 'Ungroup') : null,
+          h('button', { onclick: () => void this.copy(), title: 'Copy (Ctrl+C)' }, 'Copy'),
+        ))
+      : null;
+    this.inspectorEl.replaceChildren(...[selectionCard, h('section', { class: 'card' }, h('h3', {}, ICONS[it.type], ' ', typeLabel(it)), ...body)].filter((e): e is HTMLElement => !!e));
   }
 
   private projectorFields(p: Projector): (HTMLElement | null)[] {
@@ -957,6 +1075,7 @@ export class App {
   }
 }
 
+const CLIPBOARD_KEY = 'throwcalc-clipboard';
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'layout';
 const ratioText = (min: number, max: number) => (Math.abs(max - min) < 1e-9 ? `${min}:1 fixed` : `${min}–${max}:1`);
 const typeLabel = (it: Item) =>

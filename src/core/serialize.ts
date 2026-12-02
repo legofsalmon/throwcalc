@@ -21,7 +21,8 @@ function sanitizeItem(raw: any): Item | null {
     pitch: num(raw.pitch, 0, -90, 90),
     roll: num(raw.roll, 0, -180, 180),
   };
-  const withId = <T extends Item>(d: T): T => ({ ...d, ...pose, id: pose.id ?? d.id });
+  const groupId = typeof raw.groupId === 'string' && raw.groupId ? str(raw.groupId, '', 64) : undefined;
+  const withId = <T extends Item>(d: T): T => ({ ...d, ...pose, id: pose.id ?? d.id, ...(groupId ? { groupId } : {}) });
   switch (raw.type) {
     case 'projector': {
       const d = makeProjector();
