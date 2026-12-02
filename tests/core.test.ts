@@ -5,7 +5,8 @@ import { fitKeepingPosition, fitMovingProjector, fittedImageSize } from '../src/
 import { prepare, rayFloor, raySolid } from '../src/core/intersect';
 import * as optics from '../src/core/optics';
 import { aimAngles, basisFromMatrix, eulerFromMatrix, rotationMatrix } from '../src/core/pose';
-import { Scene, makeBox, makePerson, makeProjector, makeScreen, personShape } from '../src/core/types';
+import { Scene, makeBox, makeMeasure, makePerson, makeProjector, makeScreen, measureLengths, personShape } from '../src/core/types';
+import { decodeShare, encodeShare, sceneFromJson, sceneToJson } from '../src/core/serialize';
 import { fmtLen, fromDisplay, toDisplay } from '../src/core/units';
 import { DEG, v3 } from '../src/core/vec';
 
@@ -344,5 +345,30 @@ describe('aiming', () => {
     expect(aimAngles(v3(0, 5, 0), v3(0, 0, 0), 37)).toEqual({ yaw: 37, pitch: -90 });
     expect(aimAngles(v3(0, 2, 5), v3(0, 2, -5)).pitch).toBeCloseTo(0, 12);
     expect(aimAngles(v3(0, 2, 5), v3(0, 2, -5)).yaw).toBeCloseTo(0, 12);
+  });
+});
+
+describe('measurements', () => {
+  const m = makeMeasure({ position: v3(1, 2, 3), delta: v3(3, 4, 12) });
+  it('reports length, horizontal run and rise', () => {
+    const l = measureLengths(m);
+    expect(l.length).toBeCloseTo(13, 12);
+    expect(l.horizontal).toBeCloseTo(Math.hypot(3, 12), 12);
+    expect(l.rise).toBe(4);
+  });
+  it('survive saving, loading and share links', () => {
+    const scene: Scene = { version: 1, name: 't', units: 'm', items: [m] };
+    expect(sceneFromJson(sceneToJson(scene)).items[0]).toEqual(m);
+    expect(decodeShare(encodeShare(scene)).items[0]).toEqual(m);
+  });
+  it('never block or receive light', () => {
+    const screen = makeScreen({ position: v3(0, 1, -4), width: 4, height: 2.25 });
+    const proj = makeProjector({ position: v3(0, 2.125, 2), throwRatio: 1.5 });
+    const across = makeMeasure({ position: v3(-3, 2, -1), delta: v3(6, 0, 0) });
+    const base = analyzeScene({ version: 1, name: 't', units: 'm', items: [screen, proj] });
+    const withM = analyzeScene({ version: 1, name: 't', units: 'm', items: [screen, proj, across] });
+    expect(withM.projectors[proj.id].fractions).toEqual(base.projectors[proj.id].fractions);
+    expect(base.projectors[proj.id].fractions.target).toBeGreaterThan(0.9);
+    expect(withM.warnings.length).toBe(base.warnings.length);
   });
 });

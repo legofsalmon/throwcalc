@@ -184,7 +184,7 @@ export function analyzeScene(scene: Scene, opts: AnalysisOptions = {}): SceneAna
   const maxRange = opts.maxRange ?? 40;
 
   const visible = scene.items.filter((i) => i.visible);
-  const solids = visible.filter((i) => i.type !== 'projector' && i.type !== 'plot').map(prepare);
+  const solids = visible.filter((i) => i.type !== 'projector' && i.type !== 'plot' && i.type !== 'measure').map(prepare);
   const screens = solids.filter((s) => s.item.type === 'screen');
   const projectors = visible.filter((i): i is Projector => i.type === 'projector');
   const nameOf = (id: string) => scene.items.find((i) => i.id === id)?.name ?? id;

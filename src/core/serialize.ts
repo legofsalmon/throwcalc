@@ -1,5 +1,5 @@
 import {
-  BoxKind, BOX_PRESETS, Item, Scene, makeBox, makePerson, makePlot, makeProjector, makeScreen,
+  BoxKind, BOX_PRESETS, Item, Scene, makeBox, makeMeasure, makePerson, makePlot, makeProjector, makeScreen,
 } from './types';
 import { clamp } from './vec';
 
@@ -61,6 +61,8 @@ function sanitizeItem(raw: any): Item | null {
     }
     case 'person':
       return withId({ ...makePerson(), height: num(raw.height, 1.75, 0.5, 2.5) });
+    case 'measure':
+      return withId({ ...makeMeasure(), delta: { x: num(raw.delta?.x, 1), y: num(raw.delta?.y, 0), z: num(raw.delta?.z, 0) } });
     case 'plot': {
       if (typeof raw.image !== 'string' || !/^data:image\/(png|jpeg|webp);base64,/.test(raw.image)) return null;
       const d = makePlot(raw.image, Math.round(num(raw.pxWidth, 1, 1, 20000)), Math.round(num(raw.pxHeight, 1, 1, 20000)));

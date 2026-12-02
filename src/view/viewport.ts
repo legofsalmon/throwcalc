@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type { ProjectorAnalysis, Sample, SceneAnalysis } from '../core/analysis';
-import { Item, Plot, Projector, aspectOf, plotHeight } from '../core/types';
+import { Item, Measure, Plot, Projector, aspectOf, measureLengths, plotHeight } from '../core/types';
+import { fmtLen } from '../core/units';
 import { DEG, Vec3 } from '../core/vec';
 import type { Store } from '../state/store';
 import { boxModel, personModel, projectorModel, screenModel } from './models';
@@ -20,6 +21,7 @@ interface Entry {
 }
 
 const SELECT_COLOR = 0xffd166;
+const MEASURE_COLOR = 0xffd166;
 const LABEL_SIZE = 0.024;
 
 /** The 3D view: draws the layout, the beams and handles picking / dragging. */
@@ -46,7 +48,7 @@ export class Viewport {
   private analysis: SceneAnalysis | null = null;
   private needsRender = true;
   private dragging = false;
-  private pickRequest: { plotId?: string; excludeId?: string; resolve: (p: Vec3 | null) => void } | null = null;
+  private pickRequest: { plotId?: string; excludeId?: string; snap?: boolean; mark?: boolean; resolve: (p: Vec3 | null) => void } | null = null;
   view: ViewName = '3d';
   mode: GizmoMode = 'translate';
   showBeams = true;
@@ -247,6 +249,11 @@ export class Viewport {
     const box = new THREE.Box3();
     for (const i of this.store.scene.items) {
       if (i.type === 'plot' || !i.visible) continue;
+      if (i.type === 'measure') {
+        box.expandByPoint(new THREE.Vector3(i.position.x, i.position.y, i.position.z));
+        box.expandByPoint(new THREE.Vector3(i.position.x + i.delta.x, i.position.y + i.delta.y, i.position.z + i.delta.z));
+        continue;
+      }
       const r = i.type === 'screen' ? Math.max(i.width / 2, i.height) : i.type === 'box' ? Math.max(i.width, i.depth) / 2 : 0.5;
       box.expandByPoint(new THREE.Vector3(i.position.x - r, 0, i.position.z - r));
       box.expandByPoint(new THREE.Vector3(i.position.x + r, i.position.y + r, i.position.z + r));
@@ -274,7 +281,7 @@ export class Viewport {
     for (const it of scene.items) {
       const { position: _p, yaw: _y, pitch: _pi, roll: _r, visible: _v, ...shape } = it as any;
       if (it.type === 'plot') delete shape.image; // keyed by id below; far too long to compare
-      const key = JSON.stringify(shape) + (it.type === 'plot' ? it.image.length : '');
+      const key = JSON.stringify(shape) + (it.type === 'plot' ? it.image.length : it.type === 'measure' ? scene.units : '');
       let e = this.entries.get(it.id);
       if (!e || e.key !== key) {
         if (e) {
@@ -290,7 +297,8 @@ export class Viewport {
       e.group.rotation.set(it.pitch * DEG, it.yaw * DEG, it.roll * DEG, 'YXZ');
       e.group.visible = it.visible;
       e.outline.visible = it.id === this.store.selectedId;
-      if (e.label) e.label.visible = this.showLabels;
+      // A measurement's label is the measurement, so it stays on when name labels are hidden.
+      if (e.label) e.label.visible = this.showLabels || it.type === 'measure';
     }
     const sel = this.store.selected;
     const selEntry = sel && sel.visible && !(sel.type === 'plot' && sel.locked) && !this.pickRequest ? this.entries.get(sel.id) : null;
@@ -299,7 +307,7 @@ export class Viewport {
       if (this.gizmo.object !== selEntry.group) this.gizmo.attach(selEntry.group);
     } else if (this.gizmo.object) this.gizmo.detach();
     this.rotator.enabled = this.mode === 'rotate';
-    this.rotator.attach(selEntry && sel && this.mode === 'rotate' ? sel : null, sel?.type === 'person' ? ['yaw'] : ['yaw', 'pitch', 'roll']);
+    this.rotator.attach(selEntry && sel && sel.type !== 'measure' && this.mode === 'rotate' ? sel : null, sel?.type === 'person' ? ['yaw'] : ['yaw', 'pitch', 'roll']);
     this.fitLight();
     this.requestRender();
   }
@@ -376,6 +384,10 @@ export class Viewport {
         labelY = m.labelY;
         break;
       }
+      case 'measure': {
+        g.add(...this.measureModel(it));
+        break;
+      }
       case 'plot': {
         const h = plotHeight(it);
         const mesh = new THREE.Mesh(
@@ -402,13 +414,67 @@ export class Viewport {
     outline.userData.noPick = true;
     g.add(outline);
     let label: THREE.Sprite | null = null;
-    if (it.type !== 'plot') {
+    if (it.type === 'measure') {
+      const text = fmtLen(measureLengths(it).length, this.store.scene.units);
+      label = this.textSprite(/^Measurement( \d+)?$/.test(it.name) ? text : `${it.name}: ${text}`, true);
+      label.position.set(it.delta.x / 2, it.delta.y / 2, it.delta.z / 2);
+      g.add(label);
+    } else if (it.type !== 'plot') {
       label = this.textSprite(it.name);
       label.position.set(0, labelY, 0);
       label.userData.noPick = true;
       g.add(label);
     }
     return { group: g, key, outline, label };
+  }
+
+  /** Dimension line: drawn on top of everything so it reads from any angle. */
+  private measureModel(m: Measure): THREE.Object3D[] {
+    const b = new THREE.Vector3(m.delta.x, m.delta.y, m.delta.z);
+    const len = b.length();
+    const top = { depthTest: false, transparent: true } as const;
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), b]),
+      new THREE.LineBasicMaterial({ color: MEASURE_COLOR, ...top }),
+    );
+    line.renderOrder = 35;
+    line.userData.noPick = true;
+    const out: THREE.Object3D[] = [line];
+    for (const p of [new THREE.Vector3(), b]) {
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 10), new THREE.MeshBasicMaterial({ color: MEASURE_COLOR, ...top }));
+      cap.position.copy(p);
+      cap.renderOrder = 35;
+      out.push(cap);
+    }
+    if (len > 1e-6) {
+      // Invisible sleeve so the thin line is easy to click.
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, len, 8), new THREE.MeshBasicMaterial({ visible: false }));
+      sleeve.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().normalize());
+      sleeve.position.copy(b).multiplyScalar(0.5);
+      out.push(sleeve);
+    }
+    return out;
+  }
+
+  /** Corners and reference points of every visible item, for snapping clicks. */
+  private snapPoints(skip?: string): THREE.Vector3[] {
+    const out: THREE.Vector3[] = [];
+    for (const it of this.store.scene.items) {
+      const e = this.entries.get(it.id);
+      if (!e || !it.visible || it.id === skip) continue;
+      const local: [number, number, number][] = [];
+      if (it.type === 'screen') {
+        for (const x of [-0.5, 0, 0.5]) for (const y of [0, 0.5, 1]) local.push([x * it.width, y * it.height, 0]);
+      } else if (it.type === 'box') {
+        for (const x of [-0.5, 0.5]) for (const y of [0, 1]) for (const z of [-0.5, 0.5]) local.push([x * it.width, y * it.height, z * it.depth]);
+        local.push([0, it.height, 0], [0, 0, 0]);
+      } else if (it.type === 'projector') local.push([0, 0, 0]);
+      else if (it.type === 'person') local.push([0, 0, 0], [0, it.height, 0]);
+      else if (it.type === 'measure') local.push([0, 0, 0], [it.delta.x, it.delta.y, it.delta.z]);
+      e.group.updateMatrixWorld(true);
+      for (const p of local) out.push(e.group.localToWorld(new THREE.Vector3(...p)));
+    }
+    return out;
   }
 
   private plotTexture(p: Plot): THREE.Texture {
@@ -424,7 +490,7 @@ export class Viewport {
     return t;
   }
 
-  private textSprite(text: string): THREE.Sprite {
+  private textSprite(text: string, measure = false): THREE.Sprite {
     const c = document.createElement('canvas');
     const ctx = c.getContext('2d')!;
     const font = '600 28px system-ui, sans-serif';
@@ -433,11 +499,11 @@ export class Viewport {
     c.width = w;
     c.height = 44;
     ctx.font = font;
-    ctx.fillStyle = 'rgba(15,17,21,0.78)';
+    ctx.fillStyle = measure ? 'rgba(255,209,102,0.95)' : 'rgba(15,17,21,0.78)';
     ctx.beginPath();
     ctx.roundRect(0, 0, w, 44, 10);
     ctx.fill();
-    ctx.fillStyle = '#f2f4f8';
+    ctx.fillStyle = measure ? '#16181c' : '#f2f4f8';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, 12, 23);
     const tex = new THREE.CanvasTexture(c);
@@ -647,10 +713,21 @@ export class Viewport {
           return !!o && o.visible && o.userData.id !== skip;
         });
         const floor = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
-        const point = hit?.point ?? floor;
+        let point = hit?.point ?? floor;
+        if (this.pickRequest.snap) {
+          // A click within a few pixels of a corner or reference point takes that exact point.
+          let best = 14;
+          for (const c of this.snapPoints(skip)) {
+            const s = c.clone().project(this.camera);
+            if (s.z < -1 || s.z > 1) continue;
+            const d = Math.hypot(((s.x - ndc.x) / 2) * rect.width, ((s.y - ndc.y) / 2) * rect.height);
+            if (d < best) { best = d; point = c; }
+          }
+        }
         if (point) {
-          const { resolve } = this.pickRequest;
+          const { resolve, mark } = this.pickRequest;
           this.pickRequest = null;
+          if (mark) this.addMarker(point);
           resolve({ x: point.x, y: point.y, z: point.z });
         }
         return;
@@ -672,7 +749,11 @@ export class Viewport {
       for (const h of hits) {
         let o: THREE.Object3D | null = h.object;
         while (o && !o.userData.id) o = o.parent;
-        if (o && o.visible) { id = o.userData.id; break; }
+        if (!o || !o.visible) continue;
+        const hitId = o.userData.id as string;
+        if (id === null) id = hitId;
+        // Measurements are drawn on top of everything, so they are also picked first.
+        if (this.store.item(hitId)?.type === 'measure') { id = hitId; break; }
       }
       this.store.select(id);
     });
@@ -692,12 +773,12 @@ export class Viewport {
   }
 
   /** Ask the user to click any point in the scene (a surface or the floor). Resolves null if cancelled. */
-  pickPoint(excludeId?: string): Promise<Vec3 | null> {
+  pickPoint(excludeId?: string, opts: { snap?: boolean; mark?: boolean } = {}): Promise<Vec3 | null> {
     this.cancelPick();
     this.renderer.domElement.style.cursor = 'crosshair';
     const done = new Promise<Vec3 | null>((resolve) => {
       this.pickRequest = {
-        excludeId,
+        excludeId, ...opts,
         resolve: (p) => { this.renderer.domElement.style.cursor = ''; resolve(p); },
       };
     });
