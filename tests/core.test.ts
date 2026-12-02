@@ -358,10 +358,10 @@ describe('measurements', () => {
     expect(l.horizontal).toBeCloseTo(Math.hypot(3, 12), 12);
     expect(l.rise).toBe(4);
   });
-  it('survive saving, loading and share links', () => {
+  it('survive saving, loading and share links', async () => {
     const scene: Scene = { version: 1, name: 't', units: 'm', items: [m] };
     expect(sceneFromJson(sceneToJson(scene)).items[0]).toEqual(m);
-    expect(decodeShare(encodeShare(scene)).items[0]).toEqual(m);
+    expect((await decodeShare(await encodeShare(scene))).items[0]).toEqual({ ...m, id: '0' });
   });
   it('never block or receive light', () => {
     const screen = makeScreen({ position: v3(0, 1, -4), width: 4, height: 2.25 });
@@ -431,24 +431,27 @@ describe('copies', () => {
     expect((copies[1] as typeof proj).targetId).toBe(copies[0].id);
     expect(copies[0].position.x).toBeCloseTo(screen.position.x + 0.5, 12);
   });
-  it('groups survive saving and share links', () => {
+  it('groups survive saving and share links', async () => {
     const a = { ...makeBox('box'), groupId: 'g1' }, b = { ...makeBox('box'), groupId: 'g1' };
     const scene: Scene = { version: 1, name: 't', units: 'm', items: [a, b] };
-    expect(decodeShare(encodeShare(scene)).items.map((i) => i.groupId)).toEqual(['g1', 'g1']);
+    const shared = (await decodeShare(await encodeShare(scene))).items.map((i) => i.groupId);
+    expect(shared[0]).toBeTruthy();
+    expect(shared[1]).toBe(shared[0]);
+    expect(sceneFromJson(sceneToJson(scene)).items.map((i) => i.groupId)).toEqual(['g1', 'g1']);
     expect(sceneFromJson(sceneToJson({ ...scene, items: [makeBox('box')] })).items[0]).not.toHaveProperty('groupId');
   });
 });
 
 describe('projector images', () => {
   const img = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
-  it('keeps a valid image in a saved layout and drops it from share links', () => {
+  it('keeps a valid image in a saved layout and drops it from share links', async () => {
     const p = makeProjector({ image: img, imageFit: 'fill', showImage: true });
     const scene: Scene = { version: 1, name: 't', units: 'm', items: [p] };
     const back = sceneFromJson(sceneToJson(scene)).items[0] as Projector;
     expect(back.image).toBe(img);
     expect(back.imageFit).toBe('fill');
     expect(back.showImage).toBe(true);
-    const shared = decodeShare(encodeShare(scene)).items[0] as Projector;
+    const shared = (await decodeShare(await encodeShare(scene))).items[0] as Projector;
     expect(shared.image).toBeUndefined();
   });
   it('rejects anything that is not an image data URL', () => {
@@ -522,11 +525,11 @@ describe('imported meshes', () => {
     const splat = prepare(makeModel('cube', 'x.ply', 'splat'));
     expect(raySolid(splat, v3(0, 10, 0), v3(0, -1, 0))).toBeNull();
   });
-  it('keeps models in a saved layout and leaves them out of share links', () => {
+  it('keeps models in a saved layout and leaves them out of share links', async () => {
     const m = makeModel('ast-1', 'room.glb', 'mesh', { scale: 0.5, zUp: true });
     const sc = scene(m);
     const back = sceneFromJson(sceneToJson(sc)).items[0];
     expect(back).toMatchObject({ type: 'model', assetId: 'ast-1', scale: 0.5, zUp: true, kind: 'mesh' });
-    expect(decodeShare(encodeShare(sc)).items).toHaveLength(0);
+    expect((await decodeShare(await encodeShare(sc))).items).toHaveLength(0);
   });
 });

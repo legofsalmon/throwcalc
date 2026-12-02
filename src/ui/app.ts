@@ -5,7 +5,7 @@ import { FitMode, fitKeepingPosition, fitMovingProjector } from '../core/fit';
 import * as optics from '../core/optics';
 import { aimAngles, poseMatrix } from '../core/pose';
 import { SURFACE_PRESETS } from '../data/surfaces';
-import { decodeShare, encodeShare, sanitizeScene, sceneFromJson, sceneToJson } from '../core/serialize';
+import { decodeShare, encodeShare, sanitizeScene, sceneFromJson, sceneToJson, slimJson } from '../core/serialize';
 import {
   BOX_PRESETS, BoxKind, GENERIC_LENSES, Item, Measure, Model, PROJECTOR_COLORS, Person, Plot, Projector, RESOLUTIONS, Scene, Screen,
   aspectOf, makeBox, makeMeasure, makeModel, makePerson, measureLengths, makePlot, makeProjector, makeScreen, personShape, plotHeight,
@@ -474,16 +474,43 @@ export class App {
     this.endPick();
   }
 
+  /**
+   * Copy a link to this layout. Online, the layout is stored on the server and the link is a short
+   * one (…/s/abc12345). Offline, or if that fails, the whole layout is packed into the link instead.
+   */
   private async share() {
-    const url = `${location.origin}${location.pathname}#l=${encodeShare(this.store.scene)}`;
-    history.replaceState(null, '', url);
-    const hasFiles = this.store.scene.items.some((i) => i.type === 'plot' || i.type === 'model' || (i.type === 'projector' && i.image));
+    const scene = this.store.scene;
+    const hasFiles = scene.items.some((i) => i.type === 'plot' || i.type === 'model' || (i.type === 'projector' && i.image));
     const note = hasFiles ? ' Uploaded plots, images and 3D models are too big for a link. Use File › Save layout file to include them.' : '';
+    let short = false;
+    const link = (async () => {
+      const long = `${location.origin}${location.pathname}#l=${await encodeShare(scene)}`;
+      history.replaceState(null, '', long);
+      try {
+        const res = await fetch(new URL('./api/share', location.href), {
+          method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: slimJson(scene), signal: AbortSignal.timeout(8000),
+        });
+        const id = res.ok ? (await res.json())?.id : null;
+        if (typeof id === 'string' && /^[0-9A-Za-z]{8}$/.test(id)) {
+          short = true;
+          return new URL(`./s/${id}`, location.href).href;
+        }
+      } catch { /* offline or no server: the long link still works */ }
+      return long;
+    })();
+    const done = () => toast((short ? 'Short link copied.' : 'Link copied. It is the long kind because the short-link service could not be reached.') + note);
     try {
-      await navigator.clipboard.writeText(url);
-      toast('Link copied.' + note);
+      // Handing the clipboard a promise keeps the copy tied to this click while the link is made (Safari needs that).
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': link.then((t) => new Blob([t], { type: 'text/plain' })) })]);
+      done();
     } catch {
-      toast('The link is now in the address bar — copy it from there.' + note);
+      const url = await link;
+      try {
+        await navigator.clipboard.writeText(url);
+        done();
+      } catch {
+        await ask('Share link', 'Copy this link:', url);
+      }
     }
   }
 
@@ -1256,10 +1283,22 @@ function lensPatch(p: Projector, lensId: string, min: number, max: number, shift
 
 /** Decide what to open first: a share link, then the autosave, then the demo. */
 export async function initialScene(): Promise<Scene | undefined> {
-  const m = location.hash.match(/[#&]l=([A-Za-z0-9_-]+)/);
+  // A short link arrives as ?s=<id> (the server redirects /s/<id> there).
+  const short = new URLSearchParams(location.search).get('s');
+  if (short && /^[0-9A-Za-z]{8}$/.test(short)) {
+    history.replaceState(null, '', location.pathname);
+    try {
+      const res = await fetch(new URL(`./api/share?id=${short}`, location.href), { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error(String(res.status));
+      return sanitizeScene(await res.json());
+    } catch {
+      toastLater(navigator.onLine ? 'That share link could not be found, so your last layout was opened instead.' : 'Short links need a connection, so your last layout was opened instead.');
+    }
+  }
+  const m = location.hash.match(/[#&]l=([A-Za-z0-9_.-]+)/);
   if (m) {
     try {
-      return decodeShare(m[1]);
+      return await decodeShare(m[1]);
     } catch {
       toastLater('That share link could not be read, so your last layout was opened instead.');
     }

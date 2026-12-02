@@ -25,7 +25,10 @@ const timeout = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 self.addEventListener('fetch', (e) => {
   const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== location.origin) return;
+  // Short links (/s/…) redirect on the server, and the share API is not part of the app's files.
+  if (/^\/(s|api)\//.test(url.pathname)) return;
   e.respondWith(
     caches.open(CACHE).then(async (cache) => {
       if (req.mode === 'navigate') {
