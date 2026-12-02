@@ -1,6 +1,10 @@
 import './style.css';
 import { App, initialScene } from './ui/app';
 import { notice } from './ui/dom';
+import { inject } from '@vercel/analytics';
+
+// Vercel Web Analytics: anonymous page views, no cookies. The script is served by Vercel on the live site.
+inject({ mode: import.meta.env.PROD ? 'production' : 'development' });
 
 const root = document.getElementById('app')!;
 initialScene().then((scene) => {
