@@ -1,0 +1,10 @@
+{
+  "name": "Throw Calc",
+  "short_name": "Throw Calc",
+  "description": "3D projector throw calculator for stage and AV design",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#14161a",
+  "theme_color": "#14161a",
+  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

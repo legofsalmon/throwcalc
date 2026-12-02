@@ -1,0 +1,328 @@
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { analyzeScene, illuminanceAt, imageCoords, opticsOf, rayDir } from '../src/core/analysis';
+import { fitKeepingPosition, fitMovingProjector, fittedImageSize } from '../src/core/fit';
+import { prepare, rayFloor, raySolid } from '../src/core/intersect';
+import * as optics from '../src/core/optics';
+import { basisFromMatrix, eulerFromMatrix, rotationMatrix } from '../src/core/pose';
+import { Scene, makeBox, makePerson, makeProjector, makeScreen, personShape } from '../src/core/types';
+import { fmtLen, fromDisplay, toDisplay } from '../src/core/units';
+import { DEG, v3 } from '../src/core/vec';
+
+const scene = (...items: Scene['items']): Scene => ({ version: 1, name: 't', units: 'm', items });
+const fine = { nu: 200, nv: 120, su: 160, sv: 90 };
+/** Sampled area fractions are good to about one sample cell per edge. */
+const near = (actual: number, expected: number, tol = 0.012) => expect(Math.abs(actual - expected)).toBeLessThan(tol);
+
+describe('scalar optics', () => {
+  it('throw ratio = distance / width', () => {
+    expect(optics.imageWidthAt(1.5, 6)).toBeCloseTo(4, 12);
+    expect(optics.throwDistanceFor(1.5, 4)).toBeCloseTo(6, 12);
+    expect(optics.throwRatioFor(6, 4)).toBeCloseTo(1.5, 12);
+    expect(optics.heightFromWidth(4, 16 / 10)).toBeCloseTo(2.5, 12);
+    expect(optics.diagonal(4, 3)).toBeCloseTo(5, 12);
+  });
+  it('field of view', () => {
+    // TR 0.5 → half-width equals distance → 90° full angle
+    expect(optics.horizontalFov(0.5) / DEG).toBeCloseTo(90, 10);
+    expect(optics.verticalFov(0.5, 1) / DEG).toBeCloseTo(90, 10);
+  });
+  it('brightness', () => {
+    expect(optics.illuminance(10000, 10)).toBe(1000);
+    expect(optics.luminance(1000, 1)).toBeCloseTo(318.3099, 3);
+    // 1 fL = 3.426 cd/m²
+    expect(optics.nitsToFootLamberts(3.4262591)).toBeCloseTo(1, 9);
+  });
+  it('pixel size and blend distance', () => {
+    const pitch = optics.pixelPitch(3.84, 1920);
+    expect(pitch).toBeCloseTo(0.002, 12);
+    // 1 arc-minute: distance ≈ 3438 × pixel size
+    expect(optics.pixelBlendDistance(pitch)).toBeCloseTo(0.002 * 3437.7467, 3);
+  });
+});
+
+describe('units', () => {
+  it('converts feet exactly', () => {
+    expect(toDisplay(3.048, 'ft')).toBeCloseTo(10, 12);
+    expect(fromDisplay(10, 'ft')).toBeCloseTo(3.048, 12);
+    expect(fromDisplay(toDisplay(7.3, 'ft'), 'ft')).toBeCloseTo(7.3, 12);
+    expect(fmtLen(3.048, 'ft')).toBe('10.00 ft');
+    expect(fmtLen(2.5, 'm')).toBe('2.50 m');
+  });
+});
+
+describe('orientation', () => {
+  it('matches three.js Euler order YXZ', () => {
+    for (const [yaw, pitch, roll] of [[0, 0, 0], [30, 0, 0], [0, 20, 0], [0, 0, 15], [-140, 35, 12], [77, -62, -170]]) {
+      const m = rotationMatrix(yaw, pitch, roll);
+      const t = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(pitch * DEG, yaw * DEG, roll * DEG, 'YXZ'));
+      const e = t.elements; // column-major
+      const expected = [e[0], e[4], e[8], e[1], e[5], e[9], e[2], e[6], e[10]];
+      m.forEach((v, i) => expect(v).toBeCloseTo(expected[i], 12));
+    }
+  });
+  it('un-rotated looks down −Z; positive pitch tilts up; positive yaw pans left', () => {
+    expect(basisFromMatrix(rotationMatrix(0, 0, 0)).forward).toEqual(v3(0, 0, -1));
+    expect(basisFromMatrix(rotationMatrix(0, 90, 0)).forward.y).toBeCloseTo(1, 12);
+    expect(basisFromMatrix(rotationMatrix(90, 0, 0)).forward.x).toBeCloseTo(-1, 12);
+  });
+  it('euler round trip', () => {
+    for (const [yaw, pitch, roll] of [[10, 20, 30], [-170, -45, 90], [0, 0, 0], [123, 80, -12]]) {
+      const e = eulerFromMatrix(rotationMatrix(yaw, pitch, roll));
+      expect(e.yaw).toBeCloseTo(yaw, 9);
+      expect(e.pitch).toBeCloseTo(pitch, 9);
+      expect(e.roll).toBeCloseTo(roll, 9);
+    }
+    // gimbal lock still reproduces the same rotation
+    const m = rotationMatrix(40, 90, 25);
+    const e = eulerFromMatrix(m);
+    rotationMatrix(e.yaw, e.pitch, e.roll).forEach((v, i) => expect(v).toBeCloseTo(m[i], 9));
+  });
+});
+
+describe('rays', () => {
+  it('rayDir and imageCoords are inverses, with lens shift and rotation', () => {
+    const p = makeProjector({ position: v3(1, 2, 3), yaw: 25, pitch: -10, roll: 5, throwRatio: 1.3, shiftV: 0.4, shiftH: -0.15 });
+    const o = opticsOf(p);
+    for (const [u, v] of [[0, 0], [1, 1], [0.5, 0.5], [0.2, 0.9]]) {
+      const d = rayDir(o, u, v);
+      const pt = v3(p.position.x + d.x * 7, p.position.y + d.y * 7, p.position.z + d.z * 7);
+      const ic = imageCoords(o, pt)!;
+      expect(ic.u).toBeCloseTo(u, 10);
+      expect(ic.v).toBeCloseTo(v, 10);
+      expect(ic.z).toBeCloseTo(7, 10);
+    }
+  });
+  it('box, floor and person hits', () => {
+    const box = prepare(makeBox('box', { position: v3(0, 0, -5), width: 2, height: 2, depth: 2 }));
+    const h = raySolid(box, v3(0, 1, 0), v3(0, 0, -1))!;
+    expect(h.t).toBeCloseTo(4, 12);
+    expect(h.normal.z).toBeCloseTo(1, 12);
+    expect(raySolid(box, v3(0, 2.01, 0), v3(0, 0, -1))).toBeNull();
+    expect(raySolid(box, v3(0, 1, 0), v3(0, 0, 1))).toBeNull();
+    // rotated 45°: the near corner is √2 from the centre
+    const rot = prepare(makeBox('box', { position: v3(0, 0, -5), width: 2, height: 2, depth: 2, yaw: 45 }));
+    expect(raySolid(rot, v3(0, 1, 0), v3(0, 0, -1))!.t).toBeCloseTo(5 - Math.SQRT2, 10);
+
+    expect(rayFloor(v3(0, 3, 0), v3(0, -1, -1))!.t).toBeCloseTo(3, 12);
+    expect(rayFloor(v3(0, 3, 0), v3(0, 1, -1))).toBeNull();
+
+    const person = prepare(makePerson({ position: v3(0, 0, -5), height: 2 }));
+    const s = personShape(2);
+    expect(raySolid(person, v3(0, 1, 0), v3(0, 0, -1))!.t).toBeCloseTo(5 - s.bodyRadius, 10);
+    expect(raySolid(person, v3(0, s.headCentreY, 0), v3(0, 0, -1))!.t).toBeCloseTo(5 - s.headRadius, 10);
+    expect(raySolid(person, v3(0, 2.01, 0), v3(0, 0, -1))).toBeNull();
+    expect(raySolid(person, v3(s.bodyRadius + 0.01, 1, 0), v3(0, 0, -1))).toBeNull();
+  });
+});
+
+describe('projection onto a screen', () => {
+  // 16:10 projector, TR 1.5, 6 m from a big wall-sized screen → 4.0 × 2.5 m image
+  const big = makeScreen({ position: v3(0, 0, -6), width: 20, height: 12 });
+  const proj = makeProjector({ position: v3(0, 5, 0), throwRatio: 1.5, lumens: 10000 });
+
+  it('square-on image size, position and brightness', () => {
+    const a = analyzeScene(scene(proj, big), fine);
+    const ps = a.projectors[proj.id].screens[big.id];
+    expect(ps.width).toBeCloseTo(4, 10);
+    expect(ps.height).toBeCloseTo(2.5, 10);
+    expect(ps.throwDistance).toBeCloseTo(6, 10);
+    expect(ps.keystoneH).toBeCloseTo(0, 10);
+    expect(ps.keystoneV).toBeCloseTo(0, 10);
+    expect(ps.quad![0].x).toBeCloseTo(-2, 10);
+    expect(ps.quad![0].y).toBeCloseTo(5 - 1.25, 10);
+    expect(ps.quad![2].x).toBeCloseTo(2, 10);
+    expect(ps.quad![2].y).toBeCloseTo(5 + 1.25, 10);
+    expect(ps.lux).toBeCloseTo(10000 / (4 * 2.5), 6);
+    expect(ps.nits).toBeCloseTo(1000 / Math.PI, 6);
+    expect(ps.pixelPitch).toBeCloseTo(4 / 1920, 12);
+    expect(a.projectors[proj.id].fractions.target).toBeCloseTo(1, 10);
+    expect(ps.rear).toBe(false);
+  });
+
+  it('lens shift moves the image by a fraction of its own size', () => {
+    const p = { ...proj, shiftV: 0.5, shiftH: -0.25 };
+    const ps = analyzeScene(scene(p, big), fine).projectors[p.id].screens[big.id];
+    // +50 % V: bottom edge level with the lens. −25 % H: moved a quarter-width left.
+    expect(ps.quad![0].y).toBeCloseTo(5, 10);
+    expect(ps.quad![3].y).toBeCloseTo(7.5, 10);
+    expect(ps.quad![0].x).toBeCloseTo(-3, 10);
+    expect(ps.quad![1].x).toBeCloseTo(1, 10);
+    expect(ps.keystoneH).toBeCloseTo(0, 10); // shift does not keystone
+    expect(ps.lux).toBeCloseTo(1000, 6);
+  });
+
+  it('tilting the projector keystones by cos(θ−α)/cos(θ+α)', () => {
+    const theta = 20;
+    const p = { ...proj, pitch: theta };
+    const ps = analyzeScene(scene(p, big), fine).projectors[p.id].screens[big.id];
+    const alpha = Math.atan(1 / (2 * 1.5 * 1.6));
+    expect(ps.widthTop / ps.widthBottom).toBeCloseTo(Math.cos(theta * DEG - alpha) / Math.cos(theta * DEG + alpha), 10);
+    expect(ps.angleV).toBeCloseTo(theta, 10);
+    expect(ps.angleH).toBeCloseTo(0, 10);
+    expect(ps.throwDistance).toBeCloseTo(6 / Math.cos(theta * DEG), 10);
+  });
+
+  it('conserves light on an oblique surface (lux × area = lumens)', () => {
+    for (const pose of [{ yaw: 0, pitch: 0 }, { yaw: 25, pitch: 12 }, { yaw: -35, pitch: -8 }]) {
+      const p = { ...proj, ...pose, shiftV: 0.2 };
+      const s = { ...big, position: v3(0, -20, -7), width: 60, height: 60, yaw: 10, pitch: -5 };
+      const ps = analyzeScene(scene(p, s), { nu: 40, nv: 30, su: 600, sv: 600 }).projectors[p.id].screens[s.id];
+      const litArea = ps.coverage * s.width * s.height;
+      expect((ps.lux * litArea) / p.lumens).toBeCloseTo(1, 2);
+    }
+  });
+
+  it('illuminanceAt falls off with the inverse square', () => {
+    const o = opticsOf(proj);
+    const n = v3(0, 0, 1);
+    const e1 = illuminanceAt(o, 10000, v3(0, 5, -6), n);
+    const e2 = illuminanceAt(o, 10000, v3(0, 5, -12), n);
+    expect(e1 / e2).toBeCloseTo(4, 10);
+  });
+
+  it('rear projection is detected', () => {
+    const p = { ...proj, position: v3(0, 5, -12), yaw: 180 };
+    const ps = analyzeScene(scene(p, big), fine).projectors[p.id].screens[big.id];
+    expect(ps.rear).toBe(true);
+    expect(ps.width).toBeCloseTo(4, 10);
+  });
+});
+
+describe('coverage, spill and shadows', () => {
+  const screen = makeScreen({ position: v3(0, 1, -6), width: 4, height: 2.5 });
+  const proj = makeProjector({ position: v3(0, 2.25, 0), throwRatio: 1.5 });
+
+  it('an exactly fitted image covers the whole screen with no spill', () => {
+    const a = analyzeScene(scene(proj, screen), fine);
+    const pa = a.projectors[proj.id];
+    expect(pa.screens[screen.id].coverage).toBeCloseTo(1, 10);
+    expect(pa.fractions.target).toBeGreaterThan(0.99);
+    expect(a.screens[screen.id].covered).toBeCloseTo(1, 10);
+    expect(a.warnings).toEqual([]);
+  });
+
+  it('an oversized image reports the right spill and coverage', () => {
+    const p = { ...proj, throwRatio: 0.75 }; // image twice as wide and high: 8 × 5 m
+    const pa = analyzeScene(scene(p, screen), fine).projectors[p.id];
+    near(pa.fractions.target, 0.25);
+    expect(pa.screens[screen.id].coverage).toBeCloseTo(1, 10);
+  });
+
+  it('an undersized image reports partial screen coverage', () => {
+    const p = { ...proj, throwRatio: 3 }; // 2 × 1.25 m
+    const pa = analyzeScene(scene(p, screen), fine).projectors[p.id];
+    near(pa.screens[screen.id].coverage, 0.25);
+    expect(pa.fractions.target).toBeCloseTo(1, 10);
+  });
+
+  it('an obstruction casts a shadow of the size similar triangles predict', () => {
+    // 1 × 1 m panel face-on, half-way to the screen, centred on the lens axis.
+    // It subtends 2 × 2 m at the screen → 4 / 10 m² = 40 % of the image.
+    const panel = makeBox('box', { position: v3(0, 1.75, -3 - 0.005), width: 1, height: 1, depth: 0.01 });
+    const a = analyzeScene(scene(proj, screen, panel), fine);
+    const pa = a.projectors[proj.id];
+    near(pa.fractions.shadow, 0.4);
+    near(pa.fractions.target, 0.6);
+    near(pa.screens[screen.id].shadowed, 0.4);
+    near(pa.screens[screen.id].coverage, 0.6);
+    expect(pa.blockers[0].id).toBe(panel.id);
+    expect(a.warnings.some((w) => w.level === 'error' && w.text.includes('blocks'))).toBe(true);
+    // The shadow lands on the screen plane
+    const s = pa.samples.find((x) => x.kind === 'shadow')!;
+    expect(s.targetPoint!.z).toBeCloseTo(-6, 9);
+    expect(s.point.z).toBeCloseTo(-3, 9);
+  });
+
+  it('something behind the screen does not shadow it; hidden items are ignored', () => {
+    const behind = makeBox('wall', { position: v3(0, 0, -8) });
+    const hiddenPanel = makeBox('box', { position: v3(0, 1.75, -3), visible: false });
+    const pa = analyzeScene(scene(proj, screen, behind, hiddenPanel), fine).projectors[proj.id];
+    expect(pa.fractions.shadow).toBe(0);
+    expect(pa.fractions.target).toBeGreaterThan(0.99);
+  });
+
+  it('a beam aimed away from everything is flagged', () => {
+    const p = { ...proj, yaw: 180 };
+    const a = analyzeScene(scene(p, screen), fine);
+    expect(a.projectors[p.id].fractions.target).toBe(0);
+    expect(a.warnings[0].level).toBe('error');
+  });
+
+  it('two side-by-side projectors report their blend overlap', () => {
+    const wide = makeScreen({ position: v3(0, 1, -6), width: 7, height: 2.5 });
+    const left = makeProjector({ position: v3(-1.5, 2.25, 0), throwRatio: 1.5 }); // covers x −3.5 … 0.5
+    const right = makeProjector({ position: v3(1.5, 2.25, 0), throwRatio: 1.5 }); // covers x −0.5 … 3.5
+    const a = analyzeScene(scene(left, right, wide), fine);
+    const sa = a.screens[wide.id];
+    expect(sa.covered).toBeCloseTo(1, 10);
+    near(sa.overlap, 1 / 7);
+    expect(sa.pairs).toHaveLength(1);
+    expect(sa.pairs[0].width).toBeCloseTo(1, 1);
+    // Stacked light adds up: mean lux over the screen = 2 × 10000 lm / 17.5 m²
+    near(sa.lux / (20000 / 17.5), 1);
+  });
+});
+
+describe('fit tools', () => {
+  const screen = makeScreen({ position: v3(2, 1.5, -5), width: 5, height: 2.5, yaw: 30, pitch: 8, roll: 0 });
+
+  it('image size for contain / cover', () => {
+    const p = makeProjector(); // 16:10 → 5 m wide image is 3.125 m high
+    expect(fittedImageSize(p, screen, 'cover')).toEqual({ width: 5, height: 3.125 });
+    const c = fittedImageSize(p, screen, 'contain');
+    expect(c.width).toBeCloseTo(4, 12);
+    expect(c.height).toBeCloseTo(2.5, 12);
+  });
+
+  it('fit keeping position squares up and lands the image on the screen', () => {
+    const p = makeProjector({ position: v3(6, 3.5, 2), zoomMin: 0.5, zoomMax: 5, shiftVMax: 1, shiftHMax: 1 });
+    const fit = fitKeepingPosition(p, screen, 'cover')!;
+    const fitted = { ...p, ...fit.patch };
+    const ps = analyzeScene(scene(fitted, screen), fine).projectors[p.id].screens[screen.id];
+    expect(ps.keystoneH).toBeCloseTo(0, 9);
+    expect(ps.keystoneV).toBeCloseTo(0, 9);
+    expect(ps.angleH).toBeCloseTo(0, 9);
+    expect(ps.coverage).toBeCloseTo(1, 10);
+    expect(ps.width).toBeCloseTo(5, 9);
+    // image centred on the screen
+    expect((ps.quad![0].x + ps.quad![1].x) / 2).toBeCloseTo(0, 9);
+    expect((ps.quad![0].y + ps.quad![3].y) / 2).toBeCloseTo(1.25, 9);
+    expect(fit.inZoomRange).toBe(true);
+  });
+
+  it('fit keeping position reports when the lens cannot do it', () => {
+    const p = makeProjector({ position: v3(6, 3.5, 2), zoomMin: 1.2, zoomMax: 1.3, shiftVMax: 0.1, shiftHMax: 0.05 });
+    const fit = fitKeepingPosition(p, screen, 'contain')!;
+    expect(fit.inZoomRange).toBe(false);
+    expect(fit.inShiftRange).toBe(false);
+    const a = analyzeScene(scene({ ...p, ...fit.patch }, screen));
+    expect(a.warnings.filter((w) => w.level === 'error').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('fit by moving keeps lens settings and lands the image on the screen', () => {
+    const p = makeProjector({ position: v3(6, 3.5, 2), throwRatio: 1.8, shiftV: -0.35, shiftH: 0.1 });
+    const fit = fitMovingProjector(p, screen, 'contain');
+    const fitted = { ...p, ...fit.patch };
+    expect(fitted.throwRatio).toBe(1.8);
+    const pa = analyzeScene(scene(fitted, screen), fine).projectors[p.id];
+    const ps = pa.screens[screen.id];
+    expect(ps.keystoneH).toBeCloseTo(0, 9);
+    expect(ps.width).toBeCloseTo(4, 9);
+    expect(ps.height).toBeCloseTo(2.5, 9);
+    expect(ps.throwDistance).toBeCloseTo(1.8 * 4, 9);
+    expect((ps.quad![0].x + ps.quad![1].x) / 2).toBeCloseTo(0, 9);
+    expect(ps.quad![0].y).toBeCloseTo(0, 9);
+    expect(pa.fractions.target).toBeGreaterThan(0.99);
+  });
+
+  it('works for rear projection too', () => {
+    const flat = makeScreen({ position: v3(0, 1, 0), width: 4, height: 2.5 });
+    const p = makeProjector({ position: v3(0.5, 1, -7), zoomMin: 0.5, zoomMax: 5, shiftVMax: 1, shiftHMax: 1 });
+    const fit = fitKeepingPosition(p, flat, 'cover')!;
+    const ps = analyzeScene(scene({ ...p, ...fit.patch }, flat), fine).projectors[p.id].screens[flat.id];
+    expect(ps.rear).toBe(true);
+    expect(ps.coverage).toBeCloseTo(1, 10);
+    expect(fit.throwRatio).toBeCloseTo(7 / 4, 9);
+  });
+});
