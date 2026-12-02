@@ -2,7 +2,7 @@ import { SceneAnalysis, analyzeScene } from '../core/analysis';
 import { demoScene } from '../core/demo';
 import { FitMode, fitKeepingPosition, fitMovingProjector } from '../core/fit';
 import * as optics from '../core/optics';
-import { poseMatrix } from '../core/pose';
+import { aimAngles, poseMatrix } from '../core/pose';
 import { decodeShare, encodeShare, sceneFromJson, sceneToJson } from '../core/serialize';
 import {
   BOX_PRESETS, BoxKind, GENERIC_LENSES, Item, PROJECTOR_COLORS, Person, Plot, Projector, RESOLUTIONS, Scene, Screen,
@@ -156,7 +156,7 @@ export class App {
       ),
       h('div', { class: 'group' },
         btn('translate', 'Move', 'Move the selected item (W)', () => this.setMode('translate')),
-        btn('rotate', 'Rotate', 'Rotate the selected item (E)', () => this.setMode('rotate')),
+        btn('rotate', 'Rotate', 'Rotate the selected item (E). Drag a ring: green pans, red tilts, blue rolls. Hold Shift for 15° steps.', () => this.setMode('rotate')),
       ),
       h('div', { class: 'group' },
         ...(['3d', 'top', 'front', 'side'] as ViewName[]).map((v) =>
@@ -380,7 +380,7 @@ export class App {
         const [lo, hi] = spec.slider(it);
         slider.min = String(conv.toUi(lo));
         slider.max = String(conv.toUi(hi));
-        slider.step = String(spec.kind === 'pct' ? 0.5 : 0.01);
+        slider.step = String(spec.kind === 'pct' ? 0.5 : spec.kind === 'deg' ? 1 : 0.01);
         slider.disabled = hi - lo < 1e-9;
         if (document.activeElement !== slider) slider.value = String(conv.toUi(spec.get(it)));
       }
@@ -409,9 +409,9 @@ export class App {
   private poseFields(id: string, opts: { rot?: ('yaw' | 'pitch' | 'roll')[]; yLabel?: string } = {}): HTMLElement[] {
     const pos = (axis: 'x' | 'y' | 'z', label: string, title: string) =>
       this.field<Item>(id, { label, kind: 'len', title, get: (it) => it.position[axis], set: (it, v) => ({ position: { ...it.position, [axis]: v } }) });
-    const rot = (key: 'yaw' | 'pitch' | 'roll', label: string, title: string, lim: number) =>
-      this.field<Item>(id, { label, kind: 'deg', title, min: -lim, max: lim, get: (it) => it[key], set: (_it, v) => ({ [key]: v }) });
-    const out = [
+    const rot = (key: 'yaw' | 'pitch' | 'roll', label: string, title: string, lim: number, range: number) =>
+      this.field<Item>(id, { label, kind: 'deg', title, min: -lim, max: lim, slider: () => [-range, range], get: (it) => it[key], set: (_it, v) => ({ [key]: v }) });
+    const out: HTMLElement[] = [
       h('h4', {}, 'Position'),
       h('div', { class: 'grid3' },
         pos('x', 'X', 'Across the stage. Positive is to the right as the audience sees it.'),
@@ -420,11 +420,29 @@ export class App {
       ),
     ];
     const rots = opts.rot ?? ['yaw', 'pitch', 'roll'];
-    out.push(h('div', { class: 'grid3' },
-      rots.includes('yaw') ? rot('yaw', 'Pan', 'Turn left (+) or right (−), seen from above.', 360) : null,
-      rots.includes('pitch') ? rot('pitch', 'Tilt', 'Tilt up (+) or down (−).', 90) : null,
-      rots.includes('roll') ? rot('roll', 'Roll', 'Roll about the viewing axis.', 180) : null,
-    ));
+    const kind = this.store.item(id)?.type;
+    const turn = (by: number) => () => {
+      const it = this.store.item(id);
+      if (it) this.store.patch(id, { yaw: ((((it.yaw + by + 180) % 360) + 360) % 360) - 180 });
+    };
+    const add = (...els: (HTMLElement | null)[]) => out.push(...els.filter((e): e is HTMLElement => !!e));
+    add(
+      h('h4', {}, 'Rotation'),
+      rots.includes('yaw') ? rot('yaw', 'Pan', 'Turn left (+) or right (−), seen from above.', 360, 180) : null,
+      rots.includes('pitch') ? rot('pitch', 'Tilt', 'Tilt up (+) or down (−).', 90, 90) : null,
+      rots.includes('roll') ? rot('roll', 'Roll', 'Roll about the viewing axis.', 180, 180) : null,
+      h('div', { class: 'buttons' },
+        h('button', {
+          class: 'primary',
+          title: kind === 'projector' ? 'Click a point in the 3D view; the projector pans and tilts to point its lens axis at it.' : 'Click a point in the 3D view; the item turns to face it.',
+          onclick: () => void this.aimAt(id),
+        }, kind === 'projector' ? 'Aim at a point…' : 'Face a point…'),
+        h('button', { title: 'Turn a quarter turn to the left', onclick: turn(90) }, '⟲ 90°'),
+        h('button', { title: 'Turn a quarter turn to the right', onclick: turn(-90) }, '⟳ 90°'),
+        rots.includes('pitch') ? h('button', { title: 'Set tilt and roll back to zero', onclick: () => this.store.patch(id, { pitch: 0, roll: 0 }) }, 'Level') : null,
+      ),
+      h('p', { class: 'hint' }, 'Or press Rotate (E) and drag a ring in the 3D view. Hold Shift for 15° steps.'),
+    );
     return out;
   }
 
@@ -626,6 +644,29 @@ export class App {
     this.view?.clearMarkers();
     this.banner.hidden = true;
     this.view?.sync();
+  }
+
+  /** Click a point; the item turns (and a projector also tilts) to point at it. */
+  private async aimAt(id: string) {
+    if (!this.view) return;
+    const start = this.store.item(id);
+    if (!start) return;
+    this.showBanner(start.type === 'projector'
+      ? 'Click where the projector should point: any surface, or the floor.'
+      : 'Click the point this should face: any surface, or the floor.');
+    const target = await this.view.pickPoint(id);
+    const it = this.store.item(id);
+    if (target && it) {
+      const a = aimAngles(it.position, target, it.yaw);
+      const r1 = (n: number) => Math.round(n * 10) / 10;
+      if (it.type === 'projector') this.store.patch(id, { yaw: r1(a.yaw), pitch: r1(a.pitch) });
+      else {
+        // Speaker grilles are on the +Z side; everything else faces −Z.
+        const flip = it.type === 'box' && it.kind === 'speaker' ? 180 : 0;
+        this.store.patch(id, { yaw: r1(((((a.yaw + flip + 180) % 360) + 360) % 360) - 180) });
+      }
+    }
+    this.endPick();
   }
 
   private async calibratePlot(id: string) {

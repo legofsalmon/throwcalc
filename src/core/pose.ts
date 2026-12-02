@@ -57,3 +57,17 @@ export function eulerFromMatrix(m: Mat3): { yaw: number; pitch: number; roll: nu
   }
   return { yaw: yaw / DEG, pitch: pitch / DEG, roll: roll / DEG };
 }
+
+/**
+ * Pan and tilt that point an un-rotated item's facing direction (−Z) from one point at another.
+ * Straight up or down keeps the pan given as `keepYaw`, where pan is otherwise undefined.
+ */
+export function aimAngles(from: Vec3, to: Vec3, keepYaw = 0): { yaw: number; pitch: number } {
+  const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+  const flat = Math.hypot(dx, dz);
+  if (flat < 1e-9 && Math.abs(dy) < 1e-9) return { yaw: keepYaw, pitch: 0 };
+  return {
+    yaw: flat < 1e-9 ? keepYaw : Math.atan2(-dx, -dz) / DEG,
+    pitch: Math.atan2(dy, flat) / DEG,
+  };
+}

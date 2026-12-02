@@ -4,7 +4,7 @@ import { analyzeScene, illuminanceAt, imageCoords, opticsOf, rayDir } from '../s
 import { fitKeepingPosition, fitMovingProjector, fittedImageSize } from '../src/core/fit';
 import { prepare, rayFloor, raySolid } from '../src/core/intersect';
 import * as optics from '../src/core/optics';
-import { basisFromMatrix, eulerFromMatrix, rotationMatrix } from '../src/core/pose';
+import { aimAngles, basisFromMatrix, eulerFromMatrix, rotationMatrix } from '../src/core/pose';
 import { Scene, makeBox, makePerson, makeProjector, makeScreen, personShape } from '../src/core/types';
 import { fmtLen, fromDisplay, toDisplay } from '../src/core/units';
 import { DEG, v3 } from '../src/core/vec';
@@ -324,5 +324,25 @@ describe('fit tools', () => {
     expect(ps.rear).toBe(true);
     expect(ps.coverage).toBeCloseTo(1, 10);
     expect(fit.throwRatio).toBeCloseTo(7 / 4, 9);
+  });
+});
+
+describe('aiming', () => {
+  it('points the facing direction at the target', () => {
+    const from = v3(1, 4, 3);
+    for (const to of [v3(0, 2, -4), v3(6, 0.5, 5), v3(-3, 7, 3), v3(1, 4, -9), v3(2, 4, 10)]) {
+      const { yaw, pitch } = aimAngles(from, to);
+      const f = basisFromMatrix(rotationMatrix(yaw, pitch, 0)).forward;
+      const d = v3(to.x - from.x, to.y - from.y, to.z - from.z);
+      const l = Math.hypot(d.x, d.y, d.z);
+      expect(f.x).toBeCloseTo(d.x / l, 9);
+      expect(f.y).toBeCloseTo(d.y / l, 9);
+      expect(f.z).toBeCloseTo(d.z / l, 9);
+    }
+  });
+  it('keeps the pan when aiming straight down, and is level for a level target', () => {
+    expect(aimAngles(v3(0, 5, 0), v3(0, 0, 0), 37)).toEqual({ yaw: 37, pitch: -90 });
+    expect(aimAngles(v3(0, 2, 5), v3(0, 2, -5)).pitch).toBeCloseTo(0, 12);
+    expect(aimAngles(v3(0, 2, 5), v3(0, 2, -5)).yaw).toBeCloseTo(0, 12);
   });
 });

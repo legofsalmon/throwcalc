@@ -159,3 +159,7 @@ dialog.ask label { display: flex; flex-direction: column; gap: 6px; color: var(-
   #toasts { bottom: auto; top: 56px; }
 }
 @media (prefers-reduced-motion: reduce) { #sidebar { transition: none; } }
+
+/* Live angle shown next to the pointer while a rotation ring is dragged. */
+.angle-readout { position: absolute; z-index: 5; pointer-events: none; background: rgba(15, 17, 21, 0.9); border: 1px solid var(--accent); border-radius: 6px; padding: 3px 8px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.angle-readout[hidden] { display: none; }

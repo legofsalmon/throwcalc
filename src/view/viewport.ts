@@ -6,6 +6,7 @@ import { Item, Plot, Projector, aspectOf, plotHeight } from '../core/types';
 import { DEG, Vec3 } from '../core/vec';
 import type { Store } from '../state/store';
 import { boxModel, personModel, projectorModel, screenModel } from './models';
+import { RotateGizmo } from './rotate-gizmo';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 export type ViewName = '3d' | 'top' | 'front' | 'side';
@@ -30,6 +31,7 @@ export class Viewport {
   private camera: THREE.Camera = this.persp;
   private orbit: OrbitControls;
   private gizmo: TransformControls;
+  private rotator: RotateGizmo;
   private entries = new Map<string, Entry>();
   private items = new THREE.Group();
   private beams = new THREE.Group();
@@ -44,7 +46,7 @@ export class Viewport {
   private analysis: SceneAnalysis | null = null;
   private needsRender = true;
   private dragging = false;
-  private pickRequest: { plotId: string; resolve: (p: Vec3 | null) => void } | null = null;
+  private pickRequest: { plotId?: string; excludeId?: string; resolve: (p: Vec3 | null) => void } | null = null;
   view: ViewName = '3d';
   mode: GizmoMode = 'translate';
   showBeams = true;
@@ -123,6 +125,19 @@ export class Viewport {
     this.gizmo.addEventListener('objectChange', () => this.readBackGizmo());
     this.scene.add(this.gizmo.getHelper());
 
+    // Registered before picking so a ring takes the pointer first.
+    this.rotator = new RotateGizmo(this.renderer.domElement, container, {
+      onStart: () => { this.dragging = true; },
+      onChange: (id, patch) => this.store.patch(id, patch, false),
+      onEnd: () => {
+        this.store.commit();
+        // Let the click that ends the drag pass before selection clicks count again.
+        setTimeout(() => { this.dragging = false; }, 0);
+      },
+      requestRender: () => this.requestRender(),
+    });
+    this.scene.add(this.rotator.group);
+
     this.setupPicking();
     new ResizeObserver(() => this.resize()).observe(container);
     this.resize();
@@ -131,6 +146,7 @@ export class Viewport {
       if (this.needsRender) {
         this.needsRender = false;
         this.scaleLabels();
+        this.rotator.update(this.camera, this.container.clientHeight);
         this.renderer.render(this.scene, this.camera);
       }
       requestAnimationFrame(loop);
@@ -277,11 +293,13 @@ export class Viewport {
       if (e.label) e.label.visible = this.showLabels;
     }
     const sel = this.store.selected;
-    const selEntry = sel && sel.visible && !(sel.type === 'plot' && sel.locked) ? this.entries.get(sel.id) : null;
-    if (selEntry && !this.pickRequest) {
+    const selEntry = sel && sel.visible && !(sel.type === 'plot' && sel.locked) && !this.pickRequest ? this.entries.get(sel.id) : null;
+    // Move uses the arrow handles; Rotate uses the pan / tilt / roll rings.
+    if (selEntry && this.mode === 'translate') {
       if (this.gizmo.object !== selEntry.group) this.gizmo.attach(selEntry.group);
     } else if (this.gizmo.object) this.gizmo.detach();
-    this.gizmo.setMode(this.mode);
+    this.rotator.enabled = this.mode === 'rotate';
+    this.rotator.attach(selEntry && sel && this.mode === 'rotate' ? sel : null, sel?.type === 'person' ? ['yaw'] : ['yaw', 'pitch', 'roll']);
     this.fitLight();
     this.requestRender();
   }
@@ -308,8 +326,7 @@ export class Viewport {
 
   setMode(mode: GizmoMode) {
     this.mode = mode;
-    this.gizmo.setMode(mode);
-    this.requestRender();
+    this.sync();
   }
 
   private readBackGizmo() {
@@ -620,8 +637,26 @@ export class Viewport {
       const ray = new THREE.Raycaster();
       ray.setFromCamera(ndc, this.camera);
 
+      if (this.pickRequest && !this.pickRequest.plotId) {
+        // Any point: the nearest surface under the pointer, else the floor.
+        const skip = this.pickRequest.excludeId;
+        const hit = ray.intersectObjects(this.items.children, true).find((h) => {
+          if (h.object.userData.noPick || !h.object.visible || (h.object as THREE.Line).isLine) return false;
+          let o: THREE.Object3D | null = h.object;
+          while (o && !o.userData.id) o = o.parent;
+          return !!o && o.visible && o.userData.id !== skip;
+        });
+        const floor = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+        const point = hit?.point ?? floor;
+        if (point) {
+          const { resolve } = this.pickRequest;
+          this.pickRequest = null;
+          resolve({ x: point.x, y: point.y, z: point.z });
+        }
+        return;
+      }
       if (this.pickRequest) {
-        const entry = this.entries.get(this.pickRequest.plotId);
+        const entry = this.entries.get(this.pickRequest.plotId!);
         const hit = entry ? ray.intersectObject(entry.group.children[0], false)[0] : null;
         if (hit) {
           const { resolve } = this.pickRequest;
@@ -654,6 +689,20 @@ export class Viewport {
         resolve: (p) => { this.renderer.domElement.style.cursor = ''; resolve(p); },
       };
     });
+  }
+
+  /** Ask the user to click any point in the scene (a surface or the floor). Resolves null if cancelled. */
+  pickPoint(excludeId?: string): Promise<Vec3 | null> {
+    this.cancelPick();
+    this.renderer.domElement.style.cursor = 'crosshair';
+    const done = new Promise<Vec3 | null>((resolve) => {
+      this.pickRequest = {
+        excludeId,
+        resolve: (p) => { this.renderer.domElement.style.cursor = ''; resolve(p); },
+      };
+    });
+    this.sync();
+    return done;
   }
 
   cancelPick() {
