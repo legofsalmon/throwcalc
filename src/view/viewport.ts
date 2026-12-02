@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import type { ProjectorAnalysis, Sample, SceneAnalysis } from '../core/analysis';
-import { Item, Plot, Projector, aspectOf, personShape, plotHeight } from '../core/types';
+import { Item, Plot, Projector, aspectOf, plotHeight } from '../core/types';
 import { DEG, Vec3 } from '../core/vec';
 import type { Store } from '../state/store';
+import { boxModel, personModel, projectorModel, screenModel } from './models';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 export type ViewName = '3d' | 'top' | 'front' | 'side';
 export type GizmoMode = 'translate' | 'rotate';
@@ -34,6 +36,9 @@ export class Viewport {
   private markers = new THREE.Group();
   private gridGroup = new THREE.Group();
   private gridUnits = '';
+  private sun = new THREE.DirectionalLight(0xfff4e6, 2.1);
+  private shadowFloor!: THREE.Mesh;
+  private lightKey = '';
   private textures = new Map<string, THREE.Texture>();
   private plotTextures = new Map<string, THREE.Texture>();
   private analysis: SceneAnalysis | null = null;
@@ -52,18 +57,54 @@ export class Viewport {
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.style.touchAction = 'none';
 
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x30343c, 1.6));
-    const sun = new THREE.DirectionalLight(0xffffff, 1.4);
-    sun.position.set(6, 12, 9);
-    this.scene.add(sun);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Soft studio reflections so metal (truss, lens, trim) reads as metal.
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.45;
+    pmrem.dispose();
+
+    this.scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x23262d, 0.9));
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.02;
+    this.sun.shadow.radius = 3;
+    this.scene.add(this.sun, this.sun.target);
     this.scene.add(this.gridGroup, this.items, this.beams, this.markers);
 
+    // Floor: lighter under the work area, fading into the background so there is no hard horizon.
+    const fc = document.createElement('canvas');
+    fc.width = fc.height = 512;
+    const fx = fc.getContext('2d')!;
+    const grad = fx.createRadialGradient(256, 256, 0, 256, 256, 256);
+    grad.addColorStop(0, '#272b33');
+    grad.addColorStop(0.25, '#20232a');
+    grad.addColorStop(1, '#14161a');
+    fx.fillStyle = grad;
+    fx.fillRect(0, 0, 512, 512);
+    const floorTex = new THREE.CanvasTexture(fc);
+    floorTex.colorSpace = THREE.SRGBColorSpace;
     const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(1500, 64).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0x1b1e24 }),
+      new THREE.CircleGeometry(160, 96).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ map: floorTex }),
     );
     floor.position.y = -0.002;
-    this.scene.add(floor);
+    const beyond = new THREE.Mesh(
+      new THREE.RingGeometry(159.5, 3000, 96).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x14161a }),
+    );
+    beyond.position.y = -0.002;
+    this.scene.add(floor, beyond);
+    // Shadows are drawn on their own layer so they also fall across plots and the grid.
+    this.shadowFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+      new THREE.ShadowMaterial({ opacity: 0.42, depthWrite: false }),
+    );
+    this.shadowFloor.position.y = 0.004;
+    this.shadowFloor.receiveShadow = true;
+    this.scene.add(this.shadowFloor);
     this.scene.add(this.floorText('AUDIENCE', 9), this.floorText('UPSTAGE', -9));
 
     this.orbit = new OrbitControls(this.persp, this.renderer.domElement);
@@ -132,6 +173,8 @@ export class Viewport {
 
   setView(view: ViewName) {
     this.view = view;
+    // Cast shadows would clutter the flat plan and elevation views.
+    this.shadowFloor.visible = view === '3d';
     const { centre, radius } = this.sceneBounds();
     const cam = view === '3d' ? this.persp : this.ortho;
     this.camera = cam;
@@ -239,7 +282,28 @@ export class Viewport {
       if (this.gizmo.object !== selEntry.group) this.gizmo.attach(selEntry.group);
     } else if (this.gizmo.object) this.gizmo.detach();
     this.gizmo.setMode(this.mode);
+    this.fitLight();
     this.requestRender();
+  }
+
+  /** Aim the key light and its shadow area at the layout. */
+  private fitLight() {
+    const { centre, radius } = this.sceneBounds();
+    const r = Math.min(Math.ceil(radius * 1.25 + 2), 60);
+    const key = `${centre.x.toFixed(0)}|${centre.z.toFixed(0)}|${r}`;
+    if (key === this.lightKey) return;
+    this.lightKey = key;
+    const cx = Math.round(centre.x), cz = Math.round(centre.z);
+    this.sun.target.position.set(cx, 0, cz);
+    this.sun.position.set(cx + r * 0.45, r * 1.25, cz + r * 0.7);
+    const cam = this.sun.shadow.camera;
+    cam.left = cam.bottom = -r;
+    cam.right = cam.top = r;
+    cam.near = 0.5;
+    cam.far = r * 3.2;
+    cam.updateProjectionMatrix();
+    this.shadowFloor.scale.set(r * 2.6, 1, r * 2.6);
+    this.shadowFloor.position.set(cx, 0.004, cz);
   }
 
   setMode(mode: GizmoMode) {
@@ -272,56 +336,27 @@ export class Viewport {
     let labelY = 0.3;
     switch (it.type) {
       case 'projector': {
-        const body = new THREE.Mesh(
-          new THREE.BoxGeometry(0.5, 0.2, 0.55).translate(0, 0, 0.345),
-          new THREE.MeshStandardMaterial({ color: 0x2a2e36, roughness: 0.6 }),
-        );
-        const stripe = new THREE.Mesh(
-          new THREE.BoxGeometry(0.51, 0.04, 0.56).translate(0, 0.06, 0.345),
-          new THREE.MeshBasicMaterial({ color: it.color }),
-        );
-        const lens = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.07, 0.08, 0.08, 24).rotateX(Math.PI / 2).translate(0, 0, 0.04),
-          new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.2, metalness: 0.6 }),
-        );
-        g.add(body, stripe, lens);
+        const m = projectorModel(it);
+        g.add(...m.objects);
+        labelY = m.labelY;
         break;
       }
       case 'screen': {
-        const surface = new THREE.Mesh(
-          new THREE.PlaneGeometry(it.width, it.height).translate(0, it.height / 2, 0),
-          new THREE.MeshStandardMaterial({ color: 0xe4e6ea, roughness: 0.95, side: THREE.DoubleSide }),
-        );
-        const frame = new THREE.LineSegments(
-          new THREE.EdgesGeometry(new THREE.PlaneGeometry(it.width, it.height).translate(0, it.height / 2, 0)),
-          new THREE.LineBasicMaterial({ color: 0x0a0a0a }),
-        );
-        g.add(surface, frame);
-        labelY = it.height + 0.25;
+        const m = screenModel(it);
+        g.add(...m.objects);
+        labelY = m.labelY;
         break;
       }
       case 'box': {
-        const geo = new THREE.BoxGeometry(it.width, it.height, it.depth).translate(0, it.height / 2, 0);
-        const mesh = new THREE.Mesh(
-          geo,
-          new THREE.MeshStandardMaterial({
-            color: it.isTarget ? 0xe4e6ea : it.color, roughness: 0.85,
-            transparent: it.kind === 'truss', opacity: it.kind === 'truss' ? 0.55 : 1,
-          }),
-        );
-        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: 0x0a0a0a }));
-        g.add(mesh, edges);
-        labelY = it.height + 0.25;
+        const m = boxModel(it);
+        g.add(...m.objects);
+        labelY = m.labelY;
         break;
       }
       case 'person': {
-        const s = personShape(it.height);
-        const mat = new THREE.MeshStandardMaterial({ color: 0xf4a261, roughness: 0.8 });
-        g.add(
-          new THREE.Mesh(new THREE.CylinderGeometry(s.bodyRadius, s.bodyRadius, s.bodyHeight, 24).translate(0, s.bodyHeight / 2, 0), mat),
-          new THREE.Mesh(new THREE.SphereGeometry(s.headRadius, 24, 16).translate(0, s.headCentreY, 0), mat),
-        );
-        labelY = it.height + 0.25;
+        const m = personModel(it);
+        g.add(...m.objects);
+        labelY = m.labelY;
         break;
       }
       case 'plot': {
@@ -454,6 +489,7 @@ export class Viewport {
     };
 
     const pos: number[] = [], uv: number[] = [], col: number[] = [];
+    const people = new Set(this.store.scene.items.filter((i) => i.type === 'person').map((i) => i.id));
     const shadowPos: number[] = [];
     const tint: Record<string, [number, number, number]> = {
       target: [1, 1, 1], shadow: [1, 0.5, 0.15], spill: [1, 0.5, 0.15], floor: [0.55, 0.62, 0.8],
@@ -464,7 +500,8 @@ export class Viewport {
           [at(i, j), i, j], [at(i + 1, j), i + 1, j], [at(i + 1, j + 1), i + 1, j + 1], [at(i, j + 1), i, j + 1],
         ];
         const a = q[0][0];
-        if (a.kind !== 'miss' && q.every(([s]) => s.itemId === a.itemId && (s.kind === 'floor') === (a.kind === 'floor') && s.kind !== 'miss')) {
+        // People are hit-tested as a simple cylinder, so light is not painted onto the mannequin itself.
+        if (a.kind !== 'miss' && !(a.itemId && people.has(a.itemId)) && q.every(([s]) => s.itemId === a.itemId && (s.kind === 'floor') === (a.kind === 'floor') && s.kind !== 'miss')) {
           for (const k of [0, 1, 2, 0, 2, 3]) {
             const [s, si, sj] = q[k];
             pos.push(...lift(s.point));

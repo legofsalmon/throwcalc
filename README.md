@@ -27,7 +27,7 @@ way, and how bright it will be.
   from any person in the scene.
 - **Save and share** – autosave, layout files, share links, PNG pictures and a
   plain-text report. Metres or feet. Undo and redo.
-- **Works offline** once it has been opened, and on phones and tablets.
+- **Works offline** once it has been opened, and on phones and tablets. Each new version is downloaded whole in the background and a "new version ready" notice offers to switch to it.
 
 ## Run it
 

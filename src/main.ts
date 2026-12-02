@@ -1,12 +1,42 @@
 import './style.css';
 import { App, initialScene } from './ui/app';
+import { notice } from './ui/dom';
 
 const root = document.getElementById('app')!;
 initialScene().then((scene) => {
   (window as any).throwcalc = new App(root, scene);
 });
 
-// Cache the app after the first visit so it keeps working with no signal on site.
+// Save the whole app for offline use. When a newer version has been downloaded, offer to switch to it.
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  window.addEventListener('load', () => void navigator.serviceWorker.register('./sw.js').catch(() => {}));
+  const sw = navigator.serviceWorker;
+  // The first install also changes the controller; only reload for an update.
+  let updating = !!sw.controller;
+  let reloading = false;
+  sw.addEventListener('controllerchange', () => {
+    if (!updating || reloading) return;
+    reloading = true;
+    location.reload();
+  });
+  window.addEventListener('load', () => {
+    sw.register('./sw.js').then((reg) => {
+      const offer = () => {
+        if (reg.waiting && sw.controller) {
+          notice('A new version of Throw Calc is ready.', 'Reload', () => {
+            updating = true;
+            reg.waiting?.postMessage('skipWaiting');
+          });
+        }
+      };
+      offer();
+      reg.addEventListener('updatefound', () => {
+        const next = reg.installing;
+        next?.addEventListener('statechange', () => { if (next.state === 'installed') offer(); });
+      });
+      // A tab left open for days still finds out about new versions.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') void reg.update().catch(() => {});
+      });
+    }).catch(() => {});
+  });
 }
