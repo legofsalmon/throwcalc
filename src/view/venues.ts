@@ -1,0 +1,59 @@
+/**
+ * Venues: a building from a DXF plan, or from a venue file another app saved.
+ *
+ * A venue is an ordinary imported model whose file happens to be a venue file, so it is stored,
+ * undone and blocks beams like any other. Changing a layer makes a new file under a new id, which
+ * is what lets undo go back to the old one. The code that reads and draws it is shared: see
+ * src/venue/SOURCE.json.
+ */
+import type * as THREE from 'three';
+import { importVenue } from '../venue/importVenue';
+import { packVenue, unpackVenue } from '../venue/file';
+import { planExtent, shownIn } from '../venue/plan';
+import type { VenueDef, VenueGeometry } from '../venue/types';
+
+export interface Venue { def: VenueDef; geometry: VenueGeometry }
+
+/** Enough to see the walls by, while still seeing the rig inside them. */
+const OPACITY = 0.4;
+
+const read = new WeakMap<ArrayBuffer, Venue>();
+
+const encode = (v: Venue): ArrayBuffer => {
+  const bytes = new TextEncoder().encode(JSON.stringify(packVenue(v.def, v.geometry))).buffer as ArrayBuffer;
+  read.set(bytes, v);
+  return bytes;
+};
+
+/** A dropped-in DXF or venue file as the bytes to keep, with anything the person should know. */
+export async function readVenueFile(name: string, bytes: ArrayBuffer): Promise<{ bytes: ArrayBuffer; venue: Venue; notes: string[] }> {
+  const { def, geometry, notes } = await importVenue(name, bytes);
+  const venue = { def, geometry };
+  return { bytes: encode(venue), venue, notes };
+}
+
+export function venueOf(bytes: ArrayBuffer): Venue {
+  let v = read.get(bytes);
+  if (!v) {
+    v = unpackVenue(JSON.parse(new TextDecoder().decode(bytes)));
+    read.set(bytes, v);
+  }
+  return v;
+}
+
+export const withDef = (bytes: ArrayBuffer, patch: Partial<VenueDef>): ArrayBuffer => {
+  const { def, geometry } = venueOf(bytes);
+  return encode({ def: { ...def, ...patch }, geometry });
+};
+
+/** Width across the layers that are shown, in metres. */
+export function planWidth({ def, geometry }: Venue): number {
+  const e = geometry.kind === 'plan' ? planExtent(geometry.layers, shownIn(def)) : null;
+  return e ? (e.maxX - e.minX) * def.metresPerUnit : 0;
+}
+
+export async function drawVenue(bytes: ArrayBuffer): Promise<THREE.Object3D> {
+  const { drawModel, drawPlan, readModel } = await import('../venue/draw');
+  const { def, geometry } = venueOf(bytes);
+  return geometry.kind === 'plan' ? drawPlan(def, geometry.layers, OPACITY) : drawModel(def, await readModel(geometry.glb), OPACITY);
+}

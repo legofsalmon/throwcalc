@@ -12,14 +12,18 @@ import {
   aspectOf, makeBox, makeMeasure, makeModel, makePerson, measureLengths, makePlot, makeProjector, makeScreen, personShape, plotHeight,
 } from '../core/types';
 import { Units, fmtArea, fmtDiagonalInches, fmtLen, fmtNum, fmtPct, fmtSmall, fromDisplay, toDisplay } from '../core/units';
-import { DEG, add, dist, mulMV, sub, scale as vscale, v3 } from '../core/vec';
+import { DEG, Vec3, add, dist, mulMTV, mulMV, sub, scale as vscale, v3 } from '../core/vec';
 import { LIBRARY, findLens, findModel } from '../data/library';
 import { Store } from '../state/store';
 import { GizmoMode, ViewName, Viewport } from '../view/viewport';
 import { MenuEntry, ask, contextMenu, h, toast } from './dom';
-import { IMPORT_ACCEPT, exportAssets, importAssets, loadMesh, persistAssets, readAssetFile } from '../view/assets';
+import { IMPORT_ACCEPT, changeVenue, exportAssets, getAsset, importAssets, loadMesh, persistAssets, readAssetFile } from '../view/assets';
+import { Venue, planWidth, venueOf, withDef } from '../view/venues';
+import type { LayerUse, VenueDef } from '../venue/types';
 import { meshOf } from '../core/mesh';
 import { download, loadAutosave, loadPlotFile, loadProjectorImage, pickFile, saveAutosave } from './files';
+
+const LAYER_USES: [LayerUse, string][] = [['lines', 'Lines on the floor'], ['walls', 'Walls'], ['platform', 'Platform'], ['hidden', 'Hidden']];
 
 type FieldKind = 'len' | 'deg' | 'pct' | 'num';
 
@@ -101,6 +105,8 @@ export class App {
       this.store.selectedIds.length, this.store.selectedItems.some((i) => i.groupId),
       sel?.type === 'projector' ? [sel.modelId, sel.lensId, sel.zoomMin, sel.zoomMax, sel.shiftVMax, sel.shiftHMax, sel.resX, sel.resY].join('|') : '',
       sel?.type === 'plot' ? sel.locked : '',
+      // A venue's layers can only be listed once its file has been read back.
+      sel?.type === 'model' && !!this.planOf(sel.id),
       scene.items.filter((i) => i.type === 'screen').map((i) => i.name).join(','),
     ].join('~');
     if (key !== this.structureKey) {
@@ -161,15 +167,15 @@ export class App {
 
     const setItems: [string, () => void][] = (Object.keys(BOX_PRESETS) as BoxKind[]).map((k) => [BOX_PRESETS[k].name, () => this.addBox(k)]);
     setItems.push(['Person', () => this.store.add(makePerson({ name: this.uniqueName('Person'), position: v3(1, 0, 1) }))]);
-    // A scanned space, set piece or person (.glb, .obj, .ply, .stl), or a Gaussian splat as a backdrop.
-    setItems.push(['Import 3D model or splat…', () => void this.addModel()]);
+    // A building from a DXF plan or a venue file, a scanned space, set piece or person (.glb, .obj, .ply, .stl), or a Gaussian splat as a backdrop.
+    setItems.push(['Import venue, 3D model or splat…', () => void this.addModel()]);
 
     this.topbar.append(
       h('div', { class: 'brand' }, h('span', { class: 'logo' }, '◉'), 'Throw Calc'),
       h('div', { class: 'group' },
         btn('addProjector', '+ Projector', 'Add a projector', () => this.addProjector(), 'primary'),
         btn('addScreen', '+ Screen', 'Add a projection screen', () => this.addScreen()),
-        menu('+ Set', 'Add walls, truss, risers, speakers, people, or import a 3D model or Gaussian splat', setItems),
+        menu('+ Set', 'Add walls, truss, risers, speakers, people, or import a venue plan, 3D model or Gaussian splat', setItems),
         btn('addPlot', '+ Plot', 'Upload a stage or lighting plot (image or PDF) as a scaled underlay', () => void this.addPlot()),
         btn('addMeasure', '+ Measure', 'Measure between two points and leave the dimension on the model (M). Clicks snap to corners.', () => void this.addMeasure()),
       ),
@@ -307,7 +313,7 @@ export class App {
         if (ans !== null && page > 1 && page <= img.pages) img = await loadPlotFile(file, page);
       }
       const plot = makePlot(img.dataUrl, img.width, img.height, {
-        name: this.uniqueName(file.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'Plot'),
+        name: this.uniqueName(file.name.replace(/(\.venue)?\.[^.]+$/, '').slice(0, 40) || 'Plot'),
         position: v3(0, 0.01, 0),
       });
       this.store.add(plot);
@@ -424,7 +430,7 @@ export class App {
     download(name, new Blob([JSON.stringify({ ...scene, ...(assets ? { assets } : {}) })], { type: 'application/json' }));
   }
 
-  /** Import a 3D model or a Gaussian splat. */
+  /** Import a venue, a 3D model or a Gaussian splat. */
   private async addModel() {
     const file = await pickFile(IMPORT_ACCEPT);
     if (!file) return;
@@ -440,6 +446,13 @@ export class App {
       const parsed = await loadMesh(asset.id);
       const m = meshOf(asset.id, false)!;
       const size = { x: m.max.x - m.min.x, y: m.max.y - m.min.y, z: m.max.z - m.min.z };
+      if (asset.format === 'venue') {
+        // A venue knows its own units, and is what the show stands in, not what it projects on.
+        const { def } = venueOf(asset.bytes);
+        this.store.add(makeModel(asset.id, asset.name, 'mesh', { name: this.uniqueName(def.name.slice(0, 40)), size, isTarget: false }));
+        toast(['Venue added. Check its width in the panel, and set its layers as walls or platforms.', ...(asset.notes ?? [])].join(' '));
+        return;
+      }
       const big = Math.max(size.x, size.y, size.z);
       // Nothing on a stage is hundreds of metres across, so a file that big is in millimetres (or centimetres).
       const scale = big > 200 ? (big * 0.001 < 0.5 ? 0.01 : 0.001) : 1;
@@ -451,6 +464,103 @@ export class App {
     } catch (e) {
       toast(e instanceof Error && e.message ? e.message : 'That file could not be read.', 'error');
     }
+  }
+
+  /** The venue behind an item, if it is one drawn from a plan and its file is here. */
+  private planOf(id: string): Venue | null {
+    const m = this.store.item(id);
+    const asset = m?.type === 'model' ? getAsset(m.assetId) : null;
+    if (asset?.format !== 'venue') return null;
+    try {
+      const v = venueOf(asset.bytes);
+      return v.def.kind === 'plan' ? v : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Change a plan's settings. The model is centred on whatever is shown, so hiding a layer would
+   * shift the building: `place` says where it goes instead, by default so nothing else moves.
+   */
+  private async changePlan(id: string, patch: Partial<VenueDef>, place?: (oldOffset: Vec3, newOffset: Vec3, m: Model) => Vec3) {
+    const before = this.store.item(id) as Model | null;
+    const old = before && meshOf(before.assetId, before.zUp);
+    const asset = before && changeVenue(before.assetId, patch);
+    if (!before || !old || !asset) return;
+    try {
+      await loadMesh(asset.id);
+    } catch {
+      toast('There is nothing left to show. Leave at least one layer on.', 'error');
+      this.refresh();
+      return;
+    }
+    const now = this.store.item(id) as Model | null;
+    // Something newer got there first, such as an undo or a second change.
+    if (!now || now.assetId !== before.assetId) return;
+    const mesh = meshOf(asset.id, now.zUp)!;
+    const stay = (a: Vec3, b: Vec3, m: Model) => add(m.position, mulMV(poseMatrix(m), vscale(sub(a, b), m.scale)));
+    this.store.patch(id, {
+      assetId: asset.id,
+      size: { x: mesh.max.x - mesh.min.x, y: mesh.max.y - mesh.min.y, z: mesh.max.z - mesh.min.z },
+      position: (place ?? stay)(old.offset, mesh.offset, now),
+      // On its own: re-centring the building must not carry along what is grouped with it.
+    } as Partial<Item>, true, true);
+  }
+
+  /** The panel for a venue drawn from a plan: how wide it is and what each layer is. */
+  private planFields(id: string, plan: Venue): HTMLElement[] {
+    const def = () => this.planOf(id)?.def;
+    const width = h('input', { type: 'number', step: 0.1, min: 0.01, inputMode: 'decimal' });
+    width.addEventListener('change', () => {
+      const v = this.planOf(id);
+      const now = v && planWidth(v);
+      const want = fromDisplay(Number(width.value), this.units);
+      if (!now || !(want > 0) || want > 5000) return this.refresh();
+      // Grow about the middle.
+      void this.changePlan(id, { metresPerUnit: (v.def.metresPerUnit * want) / now }, (_a, _b, m) => m.position);
+    });
+    this.syncers.push(() => {
+      const v = this.planOf(id);
+      if (v && document.activeElement !== width) width.value = String(+toDisplay(planWidth(v), this.units).toFixed(3));
+    });
+    const setLayer = (name: string, patch: { use?: LayerUse; height?: number }) => {
+      const d = def();
+      if (d) void this.changePlan(id, { layers: d.layers.map((l) => (l.name === name ? { ...l, ...patch } : l)) });
+    };
+    const rows = plan.def.layers.map(({ name }) => {
+      const use = h('select', { 'aria-label': `${name} is` }, LAYER_USES.map(([value, label]) => h('option', { value }, label)));
+      use.addEventListener('change', () => setLayer(name, { use: use.value as LayerUse }));
+      const height = h('input', { type: 'number', step: 0.1, min: 0.01, inputMode: 'decimal', 'aria-label': `Height of ${name}` });
+      height.addEventListener('change', () => {
+        const v = fromDisplay(Number(height.value), this.units);
+        if (v > 0 && v <= 200) setLayer(name, { height: v });
+        else this.refresh();
+      });
+      const tall = h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Height'), h('span', { class: 'num' }, height, h('span', { class: 'unit' }, this.units)));
+      this.syncers.push(() => {
+        const l = def()?.layers.find((x) => x.name === name);
+        if (!l) return;
+        use.value = l.use;
+        tall.style.display = l.use === 'walls' || l.use === 'platform' ? '' : 'none';
+        if (document.activeElement !== height) height.value = String(+toDisplay(l.height, this.units).toFixed(3));
+      });
+      return h('div', { class: 'grid2' }, h('label', { class: 'field' }, h('span', { class: 'lbl' }, name), use), tall);
+    });
+    return [
+      h('div', { class: 'grid2' }, h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Overall width'), h('span', { class: 'num' }, width, h('span', { class: 'unit' }, this.units)))),
+      h('h4', {}, 'Layers'),
+      ...rows,
+    ];
+  }
+
+  /** Save a venue on its own, for another show or another app. */
+  private saveVenue(id: string) {
+    const m = this.store.item(id) as Model;
+    const asset = getAsset(m.assetId);
+    if (asset?.format !== 'venue') return;
+    const { def } = venueOf(asset.bytes);
+    download(`${slug(m.name)}.venue.json`, new Blob([withDef(asset.bytes, { name: m.name, metresPerUnit: def.metresPerUnit * m.scale })], { type: 'application/json' }));
   }
 
   /** Scale an imported model from two clicked points a known distance apart. */
@@ -468,6 +578,16 @@ export class App {
     const m = this.store.item(id) as Model | null;
     if (ans !== null && m && real > 0 && measured > 1e-6) {
       const k = real / measured;
+      if (this.planOf(id)) {
+        // Only the drawing grows. The heights were typed in metres and are right already.
+        const d = this.planOf(id)!.def;
+        await this.changePlan(id, { metresPerUnit: d.metresPerUnit * k }, (before, after, now) => {
+          const p = sub(mulMTV(poseMatrix(now), sub(a, now.position)), before);
+          return sub(a, mulMV(poseMatrix(now), add(v3(p.x * k, p.y, p.z * k), after)));
+        });
+        toast(`Venue scaled by ${fmtNum(k, 3)}.`);
+        return this.endPick();
+      }
       // Scale about the first point so it stays where it is.
       this.store.patch(id, { scale: m.scale * k, position: add(a, vscale(sub(m.position, a), k)) } as Partial<Item>, true, true);
       toast(`Model scaled by ${fmtNum(k, 3)}.`);
@@ -779,22 +899,26 @@ export class App {
         const tris = mesh ? mesh.indices.length / 3 : 0;
         info.textContent = m.kind === 'splat'
           ? `${m.fileName}. A splat is a backdrop only: it has no surfaces, so beams pass through it and it is left out of the checks. Import a mesh of the same space to check light on it.`
+          : this.planOf(id) ? `${m.fileName}. Its walls and platforms block beams. Lines on the floor do not.`
           : !mesh ? `${m.fileName}. The file is not loaded on this device. Import it again to see it.`
           : tris ? `${m.fileName}, ${fmtNum(tris)} triangles. Beams land on it and are blocked by it.`
           : `${m.fileName}. A point cloud has no surfaces, so beams pass through it.`;
       });
       const isMesh = it.kind === 'mesh';
+      const plan = this.planOf(id);
+      if (plan) body.push(...this.planFields(id, plan));
       body.push(
         info,
-        h('div', { class: 'grid2' },
+        plan ? null : h('div', { class: 'grid2' },
           this.field<Model>(id, { label: 'Scale', kind: 'num', min: 0.0001, max: 10000, step: 0.1, title: 'Metres per unit of the file. Use 0.001 for a file in millimetres, 0.0254 for inches.', get: (m) => m.scale, set: (_m, v) => ({ scale: v }) }),
           isMesh ? this.field<Model>(id, { label: 'Height', kind: 'len', min: 0.001, title: 'Overall height. Changing it rescales the whole model.', get: (m) => m.size.y * m.scale, set: (m, v) => (m.size.y > 0 ? { scale: v / m.size.y } : {}) }) : null,
         ),
         h('div', { class: 'buttons' },
           isMesh ? h('button', { class: 'primary', title: 'Click two points a known distance apart and type the real distance', onclick: () => void this.calibrateModel(id) }, 'Set size from two points') : null,
-          h('button', { title: 'Turn it the other way up', onclick: () => { const m = this.store.item(id) as Model; this.store.patch(id, { roll: Math.abs(m.roll) > 90 ? 0 : 180 }); } }, 'Flip upside down'),
+          getAsset(it.assetId)?.format === 'venue' ? h('button', { title: 'Save this venue as a file for another show, or for Pixel Map Maker', onclick: () => this.saveVenue(id) }, 'Save as a venue file') : null,
+          plan ? null : h('button', { title: 'Turn it the other way up', onclick: () => { const m = this.store.item(id) as Model; this.store.patch(id, { roll: Math.abs(m.roll) > 90 ? 0 : 180 }); } }, 'Flip upside down'),
         ),
-        this.check<Model>(id, 'Z is up in this file (stand it upright)', (m) => m.zUp, (v) => {
+        plan ? null : this.check<Model>(id, 'Z is up in this file (stand it upright)', (m) => m.zUp, (v) => {
           const m = this.store.item(id) as Model;
           const mesh = m.kind === 'mesh' ? meshOf(m.assetId, v) : null;
           return { zUp: v, ...(mesh ? { size: { x: mesh.max.x - mesh.min.x, y: mesh.max.y - mesh.min.y, z: mesh.max.z - mesh.min.z } } : {}) };

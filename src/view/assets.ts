@@ -8,9 +8,11 @@
 import * as THREE from 'three';
 import { registerMesh } from '../core/mesh';
 import { newId } from '../core/types';
+import { drawVenue, readVenueFile, withDef } from './venues';
+import type { VenueDef } from '../venue/types';
 import { idbDelete, idbGet, idbKeys, idbPut } from '../ui/files';
 
-export type AssetFormat = 'glb' | 'obj' | 'ply' | 'stl' | 'splat' | 'ksplat' | 'spz';
+export type AssetFormat = 'glb' | 'obj' | 'ply' | 'stl' | 'splat' | 'ksplat' | 'spz' | 'venue';
 
 export interface Asset {
   id: string;
@@ -18,9 +20,11 @@ export interface Asset {
   kind: 'mesh' | 'splat';
   format: AssetFormat;
   bytes: ArrayBuffer;
+  /** Things to tell the person about what was read. Not kept. */
+  notes?: string[];
 }
 
-export const IMPORT_ACCEPT = '.glb,.obj,.ply,.stl,.splat,.ksplat,.spz,model/gltf-binary';
+export const IMPORT_ACCEPT = '.glb,.obj,.ply,.stl,.splat,.ksplat,.spz,.dxf,.dwg,.json,model/gltf-binary';
 const MAX_TRIANGLES = 3_000_000;
 const PREFIX = 'asset:';
 
@@ -33,16 +37,29 @@ export const getAsset = (id: string): Asset | null => assets.get(id) ?? null;
 export async function readAssetFile(file: File): Promise<Asset> {
   const ext = (file.name.match(/\.([a-z0-9]+)$/i)?.[1] ?? '').toLowerCase();
   if (ext === 'gltf') throw new Error('A .gltf file keeps its geometry in separate files. Export it as a single .glb instead.');
-  if (!['glb', 'obj', 'ply', 'stl', 'splat', 'ksplat', 'spz'].includes(ext)) throw new Error('Use a .glb, .obj, .ply or .stl model, or a .ply, .splat, .ksplat or .spz Gaussian splat.');
+  if (ext === 'dxf' || ext === 'dwg' || ext === 'json') {
+    const { bytes, notes } = await readVenueFile(file.name, await file.arrayBuffer());
+    return keep({ id: newId('ast'), name: file.name.slice(0, 120), kind: 'mesh', format: 'venue', bytes, notes });
+  }
+  if (!['glb', 'obj', 'ply', 'stl', 'splat', 'ksplat', 'spz'].includes(ext)) throw new Error('Use a .dxf plan, a venue file, a .glb, .obj, .ply or .stl model, or a .ply, .splat, .ksplat or .spz Gaussian splat.');
   const bytes = await file.arrayBuffer();
   let kind: Asset['kind'] = ext === 'splat' || ext === 'ksplat' || ext === 'spz' ? 'splat' : 'mesh';
   if (ext === 'ply') {
     const head = new TextDecoder('latin1').decode(new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 8192)));
     if (/property\s+\w+\s+(f_dc_0|scale_0|rot_0)\b/.test(head)) kind = 'splat';
   }
-  const asset: Asset = { id: newId('ast'), name: file.name.slice(0, 120), kind, format: ext as AssetFormat, bytes };
+  return keep({ id: newId('ast'), name: file.name.slice(0, 120), kind, format: ext as AssetFormat, bytes });
+}
+
+function keep(asset: Asset): Asset {
   assets.set(asset.id, asset);
   return asset;
+}
+
+/** The same venue with different settings, as a new asset. */
+export function changeVenue(id: string, patch: Partial<VenueDef>): Asset | null {
+  const a = assets.get(id);
+  return a?.format === 'venue' ? keep({ ...a, id: newId('ast'), bytes: withDef(a.bytes, patch) }) : null;
 }
 
 // ── Meshes ──
@@ -93,6 +110,7 @@ async function parse(asset: Asset): Promise<THREE.Object3D> {
     return new THREE.Mesh(geo, mat);
   };
   switch (asset.format) {
+    case 'venue': return drawVenue(asset.bytes);
     case 'glb': {
       const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
         import('three/examples/jsm/loaders/GLTFLoader.js'),
@@ -135,7 +153,9 @@ async function parse(asset: Asset): Promise<THREE.Object3D> {
 function extract(id: string, root: THREE.Object3D): ParsedMesh {
   root.updateMatrixWorld(true);
   let nVerts = 0, nIdx = 0, nPoints = 0;
-  const meshes: THREE.Mesh[] = [], clouds: THREE.Points[] = [];
+  const meshes: THREE.Mesh[] = [];
+  // Points and a plan's lines: nothing for light to land on, but part of how big it is.
+  const clouds: THREE.Object3D[] = [];
   root.traverse((o) => {
     o.userData.keep = true;
     const m = o as THREE.Mesh;
@@ -147,8 +167,8 @@ function extract(id: string, root: THREE.Object3D): ParsedMesh {
       meshes.push(m);
       nVerts += pos.count;
       nIdx += m.geometry.index ? m.geometry.index.count : pos.count;
-    } else if ((o as THREE.Points).isPoints) {
-      clouds.push(o as THREE.Points);
+    } else if ((o as THREE.Points).isPoints || (o as THREE.LineSegments).isLineSegments) {
+      clouds.push(o);
       nPoints += pos.count;
     }
   });
@@ -174,7 +194,7 @@ function extract(id: string, root: THREE.Object3D): ParsedMesh {
     vo += pos.count;
   }
   for (const c of clouds) {
-    const pos = c.geometry.getAttribute('position');
+    const pos = (c as THREE.Points).geometry.getAttribute('position');
     copy(c, pos);
     vo += pos.count;
   }
@@ -236,7 +256,7 @@ export async function importAssets(raw: unknown): Promise<void> {
   if (!raw || typeof raw !== 'object') return;
   for (const [id, v] of Object.entries(raw as Record<string, any>)) {
     if (!/^[\w-]{1,64}$/.test(id) || assets.has(id) || !v || typeof v.data !== 'string' || !/^[A-Za-z0-9+/=]*$/.test(v.data)) continue;
-    const format = ['glb', 'obj', 'ply', 'stl', 'splat', 'ksplat', 'spz'].includes(v.format) ? (v.format as AssetFormat) : null;
+    const format = ['glb', 'obj', 'ply', 'stl', 'splat', 'ksplat', 'spz', 'venue'].includes(v.format) ? (v.format as AssetFormat) : null;
     if (!format) continue;
     const bytes = await (await fetch(`data:application/octet-stream;base64,${v.data}`)).arrayBuffer();
     assets.set(id, { id, name: String(v.name ?? 'model').slice(0, 120), kind: v.kind === 'splat' ? 'splat' : 'mesh', format, bytes });

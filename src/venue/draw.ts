@@ -1,0 +1,125 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { closedShapes } from './plan';
+import type { PlanLayer, VenueDef } from './types';
+
+const LINE = '#8d939d';
+const WALL = '#8b919b';
+const PLATFORM = '#5b616b';
+/** Ends closer than this are the same corner. */
+const JOIN_M = 0.01;
+
+const seeThrough = (opacity: number) => ({ opacity, transparent: opacity < 1, depthWrite: opacity >= 1 });
+
+/** A plan in stage space, standing on y = 0 round its origin, with its walls and platforms up. */
+export function drawPlan(def: VenueDef, layers: PlanLayer[], opacity: number): THREE.Group {
+  const group = new THREE.Group();
+  const m = def.metresPerUnit;
+  const [ox, oy] = def.origin;
+  // Up the page of a plan is upstage, away from the audience.
+  const X = (x: number) => (x - ox) * m;
+  const Z = (y: number) => -(y - oy) * m;
+  const settings = new Map(def.layers.map((l) => [l.name, l]));
+
+  const flat: number[] = [];
+  const walls: number[] = [];
+  const tops: number[] = [];
+  const platforms: THREE.BufferGeometry[] = [];
+
+  for (const layer of layers) {
+    const { use, height } = settings.get(layer.name) ?? { use: 'lines' as const, height: 0 };
+    if (use === 'hidden') continue;
+    for (const { points, closed } of layer.lines) {
+      const count = points.length / 2;
+      for (let i = 0; i < (closed ? count : count - 1); i++) {
+        const j = (i + 1) % count;
+        const [ax, az, bx, bz] = [X(points[i * 2]), Z(points[i * 2 + 1]), X(points[j * 2]), Z(points[j * 2 + 1])];
+        flat.push(ax, 0, az, bx, 0, bz);
+        if (use !== 'walls') continue;
+        walls.push(ax, 0, az, bx, 0, bz, bx, height, bz, ax, 0, az, bx, height, bz, ax, height, az);
+        tops.push(ax, height, az, bx, height, bz);
+      }
+    }
+    if (use !== 'platform') continue;
+    for (const shape of closedShapes(layer.lines, JOIN_M / m)) {
+      const corners: THREE.Vector2[] = [];
+      for (let i = 0; i < shape.length; i += 2) corners.push(new THREE.Vector2(X(shape[i]), -Z(shape[i + 1])));
+      platforms.push(
+        new THREE.ExtrudeGeometry(new THREE.Shape(corners), { depth: height, bevelEnabled: false }).rotateX(-Math.PI / 2)
+      );
+    }
+  }
+
+  const positions = (p: number[]) => new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+  const lines = (p: number[], strength: number) => {
+    if (p.length) group.add(new THREE.LineSegments(positions(p), new THREE.LineBasicMaterial({ color: LINE, transparent: true, opacity: strength })));
+  };
+  lines(flat, 0.8);
+  lines(tops, Math.min(1, opacity + 0.3));
+  if (walls.length) {
+    const geometry = positions(walls);
+    geometry.computeVertexNormals();
+    group.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: WALL, roughness: 0.9, side: THREE.DoubleSide, ...seeThrough(opacity) })));
+  }
+  if (platforms.length) {
+    const merged = mergeGeometries(platforms);
+    for (const g of platforms) g.dispose();
+    group.add(new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: PLATFORM, roughness: 0.9, ...seeThrough(Math.max(opacity, 0.7)) })));
+  }
+  return group;
+}
+
+/** Read a GLB. It may only use what is inside it: a venue file must not reach out to the network. */
+export async function readModel(glb: ArrayBuffer): Promise<THREE.Object3D> {
+  const manager = new THREE.LoadingManager();
+  manager.setURLModifier((url) => (/^(blob|data):/i.test(url) ? url : 'data:,'));
+  const loader = new GLTFLoader(manager);
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  try {
+    // The loader keeps views onto the bytes, and these are also the stored copy.
+    const { scene } = await loader.parseAsync(glb.slice(0), '');
+    return scene;
+  } catch (err) {
+    const why = err instanceof Error ? err.message : '';
+    throw new Error(
+      /draco|ktx/i.test(why)
+        ? 'That model is compressed in a way this cannot open. Export the GLB again with compression switched off.'
+        : 'That model could not be read. Export it again as a GLB and try that.'
+    );
+  }
+}
+
+/** Stand a model upright at its real size, with its middle over the origin and its lowest point on the floor. */
+export function drawModel(def: VenueDef, model: THREE.Object3D, opacity: number): THREE.Group {
+  const upright = new THREE.Group();
+  upright.add(model);
+  upright.rotation.x = def.zUp ? -Math.PI / 2 : 0;
+  upright.scale.setScalar(def.metresPerUnit);
+  upright.updateMatrixWorld(true);
+  const bounds = new THREE.Box3().setFromObject(upright);
+  if (!bounds.isEmpty()) {
+    const middle = bounds.getCenter(new THREE.Vector3());
+    upright.position.set(-middle.x, -bounds.min.y, -middle.z);
+  }
+  model.traverse((o) => {
+    const material = (o as THREE.Mesh).material;
+    for (const one of Array.isArray(material) ? material : material ? [material] : []) {
+      // Glass in the model stays clearer than its walls.
+      const own = (one.userData.venueOpacity ??= one.opacity) as number;
+      Object.assign(one, seeThrough(own * opacity), { side: THREE.DoubleSide, needsUpdate: true });
+    }
+  });
+  const group = new THREE.Group();
+  group.add(upright);
+  return group;
+}
+
+/** Width, height and depth of what was drawn, in metres. */
+export function sizeOf(group: THREE.Object3D): [number, number, number] {
+  const bounds = new THREE.Box3().setFromObject(group);
+  if (bounds.isEmpty()) return [0, 0, 0];
+  const s = bounds.getSize(new THREE.Vector3());
+  return [s.x, s.y, s.z];
+}
