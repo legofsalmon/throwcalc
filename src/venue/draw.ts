@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { closedShapes } from './plan';
 import type { PlanLayer, VenueDef } from './types';
@@ -74,20 +73,29 @@ export function drawPlan(def: VenueDef, layers: PlanLayer[], opacity: number): T
   return group;
 }
 
+/** What the file says about itself, which comes first in a GLB. */
+function headOf(glb: ArrayBuffer): string {
+  if (glb.byteLength < 20) return '';
+  return new TextDecoder().decode(new Uint8Array(glb, 20, Math.min(new DataView(glb).getUint32(12, true), glb.byteLength - 20)));
+}
+
 /** Read a GLB. It may only use what is inside it: a venue file must not reach out to the network. */
 export async function readModel(glb: ArrayBuffer): Promise<THREE.Object3D> {
   const manager = new THREE.LoadingManager();
   manager.setURLModifier((url) => (/^(blob|data):/i.test(url) ? url : 'data:,'));
   const loader = new GLTFLoader(manager);
-  loader.setMeshoptDecoder(MeshoptDecoder);
   try {
+    // Only when it is needed: it starts WebAssembly as it loads, which some pages do not allow.
+    if (headOf(glb).includes('EXT_meshopt_compression')) {
+      loader.setMeshoptDecoder((await import('three/examples/jsm/libs/meshopt_decoder.module.js')).MeshoptDecoder);
+    }
     // The loader keeps views onto the bytes, and these are also the stored copy.
     const { scene } = await loader.parseAsync(glb.slice(0), '');
     return scene;
   } catch (err) {
     const why = err instanceof Error ? err.message : '';
     throw new Error(
-      /draco|ktx/i.test(why)
+      /draco|ktx|meshopt|wasm|webassembly/i.test(why)
         ? 'That model is compressed in a way this cannot open. Export the GLB again with compression switched off.'
         : 'That model could not be read. Export it again as a GLB and try that.'
     );
