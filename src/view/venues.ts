@@ -6,7 +6,7 @@
  * is what lets undo go back to the old one. The code that reads and draws it is shared: see
  * src/venue/SOURCE.json.
  */
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import { importVenue } from '../venue/importVenue';
 import { packVenue, unpackVenue } from '../venue/file';
 import { planExtent, shownIn } from '../venue/plan';
@@ -50,6 +50,15 @@ export const withDef = (bytes: ArrayBuffer, patch: Partial<VenueDef>): ArrayBuff
 export function planWidth({ def, geometry }: Venue): number {
   const e = geometry.kind === 'plan' ? planExtent(geometry.layers, shownIn(def)) : null;
   return e ? (e.maxX - e.minX) * def.metresPerUnit : 0;
+}
+
+/** The venue as an MVR scene with everything where `place` puts it, or null when it has nothing solid. */
+export async function venueMvr(bytes: ArrayBuffer, name: string, place: THREE.Matrix4): Promise<Uint8Array<ArrayBuffer> | null> {
+  const { mvrOf, objectsIn } = await import('../venue/mvr');
+  const placed = new THREE.Group().add(await drawVenue(bytes));
+  placed.applyMatrix4(place);
+  const objects = objectsIn(placed);
+  return objects.length ? mvrOf(name, venueOf(bytes).def.id, objects) : null;
 }
 
 export async function drawVenue(bytes: ArrayBuffer): Promise<THREE.Object3D> {

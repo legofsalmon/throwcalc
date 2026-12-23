@@ -5,8 +5,10 @@
     "dxf.ts",
     "file.ts",
     "importVenue.ts",
+    "mvr.ts",
     "plan.ts",
-    "types.ts"
+    "types.ts",
+    "zip.ts"
   ],
-  "sha256": "0a4f16e64210c659a452bf94b8edce2a9bde3c7602fcc05c5dc906dbed70846a"
+  "sha256": "6a7d79a2e40294eddc6220830905423d5b5127b3ee03841311be10513646d910"
 }

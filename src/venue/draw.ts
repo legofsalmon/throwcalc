@@ -64,9 +64,12 @@ export function drawPlan(def: VenueDef, layers: PlanLayer[], opacity: number): T
     group.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: WALL, roughness: 0.9, side: THREE.DoubleSide, ...seeThrough(opacity) })));
   }
   if (platforms.length) {
-    const merged = mergeGeometries(platforms);
+    const merged = mergeGeometries(platforms, true);
     for (const g of platforms) g.dispose();
-    group.add(new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: PLATFORM, roughness: 0.9, ...seeThrough(Math.max(opacity, 0.7)) })));
+    const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: PLATFORM, roughness: 0.9, ...seeThrough(Math.max(opacity, 0.7)) }));
+    // One drawn thing, but each group of it is a platform of its own.
+    mesh.userData.eachGroup = 'Platform';
+    group.add(mesh);
   }
   return group;
 }

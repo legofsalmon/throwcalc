@@ -1,3 +1,4 @@
+import { Matrix4 } from 'three';
 import { SceneAnalysis, analyzeScene } from '../core/analysis';
 import { demoScene } from '../core/demo';
 import { cloneItems } from '../core/group';
@@ -18,7 +19,7 @@ import { Store } from '../state/store';
 import { GizmoMode, ViewName, Viewport } from '../view/viewport';
 import { MenuEntry, ask, contextMenu, h, toast } from './dom';
 import { IMPORT_ACCEPT, changeVenue, exportAssets, getAsset, importAssets, loadMesh, persistAssets, readAssetFile } from '../view/assets';
-import { Venue, planWidth, venueOf, withDef } from '../view/venues';
+import { Venue, planWidth, venueMvr, venueOf, withDef } from '../view/venues';
 import type { LayerUse, VenueDef } from '../venue/types';
 import { meshOf } from '../core/mesh';
 import { download, loadAutosave, loadPlotFile, loadProjectorImage, pickFile, saveAutosave } from './files';
@@ -563,6 +564,29 @@ export class App {
     download(`${slug(m.name)}.venue.json`, new Blob([withDef(asset.bytes, { name: m.name, metresPerUnit: def.metresPerUnit * m.scale })], { type: 'application/json' }));
   }
 
+  /** Save a venue as an MVR scene, standing where it stands here. */
+  private async saveVenueMvr(id: string) {
+    const m = this.store.item(id) as Model;
+    const asset = getAsset(m.assetId);
+    const offset = meshOf(m.assetId, m.zUp)?.offset;
+    if (asset?.format !== 'venue' || !offset) return;
+    const r = poseMatrix(m), s = m.scale;
+    const at = add(m.position, mulMV(r, vscale(offset, s)));
+    const place = new Matrix4().set(
+      r[0] * s, r[1] * s, r[2] * s, at.x,
+      r[3] * s, r[4] * s, r[5] * s, at.y,
+      r[6] * s, r[7] * s, r[8] * s, at.z,
+      0, 0, 0, 1,
+    );
+    try {
+      const bytes = await venueMvr(asset.bytes, m.name, place);
+      if (bytes) download(`${slug(m.name)}.mvr`, new Blob([bytes], { type: 'application/octet-stream' }));
+      else toast('An MVR holds solid things only. Set a layer as walls or a platform first.', 'error');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'The MVR could not be made.', 'error');
+    }
+  }
+
   /** Scale an imported model from two clicked points a known distance apart. */
   private async calibrateModel(id: string) {
     if (!this.view) return;
@@ -916,6 +940,7 @@ export class App {
         h('div', { class: 'buttons' },
           isMesh ? h('button', { class: 'primary', title: 'Click two points a known distance apart and type the real distance', onclick: () => void this.calibrateModel(id) }, 'Set size from two points') : null,
           getAsset(it.assetId)?.format === 'venue' ? h('button', { title: 'Save this venue as a file for another show, or for Pixel Map Maker', onclick: () => this.saveVenue(id) }, 'Save as a venue file') : null,
+          getAsset(it.assetId)?.format === 'venue' ? h('button', { title: 'For Light and other software that reads MVR. Lines on the floor are left out.', onclick: () => void this.saveVenueMvr(id) }, 'Save as MVR') : null,
           plan ? null : h('button', { title: 'Turn it the other way up', onclick: () => { const m = this.store.item(id) as Model; this.store.patch(id, { roll: Math.abs(m.roll) > 90 ? 0 : 180 }); } }, 'Flip upside down'),
         ),
         plan ? null : this.check<Model>(id, 'Z is up in this file (stand it upright)', (m) => m.zUp, (v) => {
