@@ -3,6 +3,7 @@
   "files": [
     "draw.ts",
     "dxf.ts",
+    "feed.ts",
     "file.ts",
     "importVenue.ts",
     "mvr.ts",
@@ -10,5 +11,5 @@
     "types.ts",
     "zip.ts"
   ],
-  "sha256": "301ba773226a32148a9ba30795d87ef72df0337f687022d51731a0dee1682ce4"
+  "sha256": "226ce2a61fe6007b990bc1d51a4455806526a6111fdcad8e2a32de5ba52c350b"
 }

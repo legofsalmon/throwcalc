@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { meshOf, rayMesh } from '../src/core/mesh';
 import { v3 } from '../src/core/vec';
 import source from '../src/venue/SOURCE.json';
-import { changeVenue, exportAssets, getAsset, importAssets, loadMesh, readAssetFile } from '../src/view/assets';
+import { addVenue, changeVenue, exportAssets, getAsset, importAssets, loadMesh, readAssetFile } from '../src/view/assets';
 import { planWidth, venueOf } from '../src/view/venues';
 
 const line = (layer: string, x1: number, y1: number, x2: number, y2: number) => [0, 'LINE', 8, layer, 10, x1, 20, y1, 11, x2, 21, y2];
@@ -33,6 +33,14 @@ describe('venues', () => {
     const inside = v3(10 - 30, 2, 0);
     expect(rayMesh(m, inside, v3(0, 0, -1))!.t).toBeCloseTo(6, 3);
     expect(rayMesh(m, v3(inside.x, 5, 0), v3(0, 0, -1))).toBeNull();
+  });
+
+  it('a venue from a library is kept as if its file had been imported', async () => {
+    const from = venueOf((await readAssetFile(fileOf('Hall.dxf', hall))).bytes);
+    const a = addVenue(from, ['Check the size.']);
+    expect([a.format, a.notes]).toEqual(['venue', ['Check the size.']]);
+    expect((await loadMesh(a.id)).triangles).toBe(8);
+    expect(venueOf(getAsset(a.id)!.bytes).def.name).toBe('Hall');
   });
 
   it('changing a layer makes a new file and leaves the old one for undo', async () => {

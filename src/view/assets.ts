@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 import { registerMesh } from '../core/mesh';
 import { newId } from '../core/types';
-import { drawVenue, readVenueFile, withDef } from './venues';
+import { drawVenue, readVenueFile, venueBytes, withDef, type Venue } from './venues';
 import type { VenueDef } from '../venue/types';
 import { idbDelete, idbGet, idbKeys, idbPut } from '../ui/files';
 
@@ -50,6 +50,10 @@ export async function readAssetFile(file: File): Promise<Asset> {
   }
   return keep({ id: newId('ast'), name: file.name.slice(0, 120), kind, format: ext as AssetFormat, bytes });
 }
+
+/** A venue that came some other way than a file, such as from the venue library. */
+export const addVenue = ({ def, geometry }: Venue, notes: string[] = []): Asset =>
+  keep({ id: newId('ast'), name: `${def.name.slice(0, 100)}.venue.json`, kind: 'mesh', format: 'venue', bytes: venueBytes({ def, geometry }), notes });
 
 function keep(asset: Asset): Asset {
   assets.set(asset.id, asset);

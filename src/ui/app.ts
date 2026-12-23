@@ -18,7 +18,8 @@ import { LIBRARY, findLens, findModel } from '../data/library';
 import { Store } from '../state/store';
 import { GizmoMode, ViewName, Viewport } from '../view/viewport';
 import { MenuEntry, ask, contextMenu, h, toast } from './dom';
-import { IMPORT_ACCEPT, changeVenue, exportAssets, getAsset, importAssets, loadMesh, persistAssets, readAssetFile } from '../view/assets';
+import { chooseFromLibrary } from './library';
+import { IMPORT_ACCEPT, type Asset, addVenue, changeVenue, exportAssets, getAsset, importAssets, loadMesh, persistAssets, readAssetFile } from '../view/assets';
 import { Venue, planWidth, venueMvr, venueOf, withDef } from '../view/venues';
 import type { LayerUse, VenueDef } from '../venue/types';
 import { meshOf } from '../core/mesh';
@@ -170,6 +171,7 @@ export class App {
     setItems.push(['Person', () => this.store.add(makePerson({ name: this.uniqueName('Person'), position: v3(1, 0, 1) }))]);
     // A building from a DXF plan or a venue file, a scanned space, set piece or person (.glb, .obj, .ply, .stl), or a Gaussian splat as a backdrop.
     setItems.push(['Import venue, 3D model or splat…', () => void this.addModel()]);
+    setItems.push(['Venue from a library…', () => void this.addFromLibrary()]);
 
     this.topbar.append(
       h('div', { class: 'brand' }, h('span', { class: 'logo' }, '◉'), 'Throw Calc'),
@@ -431,6 +433,27 @@ export class App {
     download(name, new Blob([JSON.stringify({ ...scene, ...(assets ? { assets } : {}) })], { type: 'application/json' }));
   }
 
+  /** A venue knows its own units, and is what the show stands in, not what it projects on. */
+  private placeVenue(asset: Asset, size: { x: number; y: number; z: number }) {
+    const { def } = venueOf(asset.bytes);
+    this.store.add(makeModel(asset.id, asset.name, 'mesh', { name: this.uniqueName(def.name.slice(0, 40)), size, isTarget: false }));
+    toast(['Venue added. Check its width in the panel, and set its layers as walls or platforms.', ...(asset.notes ?? [])].join(' '));
+  }
+
+  /** Bring in a venue from a company's own library, by the private link pasted in once. */
+  private async addFromLibrary() {
+    const venue = await chooseFromLibrary();
+    if (!venue) return;
+    try {
+      const asset = addVenue(venue, venue.notes);
+      await loadMesh(asset.id);
+      const m = meshOf(asset.id, false)!;
+      this.placeVenue(asset, { x: m.max.x - m.min.x, y: m.max.y - m.min.y, z: m.max.z - m.min.z });
+    } catch (e) {
+      toast(e instanceof Error && e.message ? e.message : 'That venue could not be drawn.', 'error');
+    }
+  }
+
   /** Import a venue, a 3D model or a Gaussian splat. */
   private async addModel() {
     const file = await pickFile(IMPORT_ACCEPT);
@@ -448,10 +471,7 @@ export class App {
       const m = meshOf(asset.id, false)!;
       const size = { x: m.max.x - m.min.x, y: m.max.y - m.min.y, z: m.max.z - m.min.z };
       if (asset.format === 'venue') {
-        // A venue knows its own units, and is what the show stands in, not what it projects on.
-        const { def } = venueOf(asset.bytes);
-        this.store.add(makeModel(asset.id, asset.name, 'mesh', { name: this.uniqueName(def.name.slice(0, 40)), size, isTarget: false }));
-        toast(['Venue added. Check its width in the panel, and set its layers as walls or platforms.', ...(asset.notes ?? [])].join(' '));
+        this.placeVenue(asset, size);
         return;
       }
       const big = Math.max(size.x, size.y, size.z);

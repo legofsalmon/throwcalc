@@ -19,7 +19,7 @@ const OPACITY = 0.4;
 
 const read = new WeakMap<ArrayBuffer, Venue>();
 
-const encode = (v: Venue): ArrayBuffer => {
+export const venueBytes = (v: Venue): ArrayBuffer => {
   const bytes = new TextEncoder().encode(JSON.stringify(packVenue(v.def, v.geometry))).buffer as ArrayBuffer;
   read.set(bytes, v);
   return bytes;
@@ -29,7 +29,7 @@ const encode = (v: Venue): ArrayBuffer => {
 export async function readVenueFile(name: string, bytes: ArrayBuffer): Promise<{ bytes: ArrayBuffer; venue: Venue; notes: string[] }> {
   const { def, geometry, notes } = await importVenue(name, bytes);
   const venue = { def, geometry };
-  return { bytes: encode(venue), venue, notes };
+  return { bytes: venueBytes(venue), venue, notes };
 }
 
 export function venueOf(bytes: ArrayBuffer): Venue {
@@ -43,7 +43,7 @@ export function venueOf(bytes: ArrayBuffer): Venue {
 
 export const withDef = (bytes: ArrayBuffer, patch: Partial<VenueDef>): ArrayBuffer => {
   const { def, geometry } = venueOf(bytes);
-  return encode({ def: { ...def, ...patch }, geometry });
+  return venueBytes({ def: { ...def, ...patch }, geometry });
 };
 
 /** Width across the layers that are shown, in metres. */
