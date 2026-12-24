@@ -19,8 +19,9 @@ import { Store } from '../state/store';
 import { GizmoMode, ViewName, Viewport } from '../view/viewport';
 import { MenuEntry, ask, contextMenu, h, toast } from './dom';
 import { chooseFromLibrary } from './library';
+import { canSaveToFeed, saveToFeed } from '../venue/feed';
 import { IMPORT_ACCEPT, type Asset, addVenue, changeVenue, exportAssets, getAsset, importAssets, loadMesh, persistAssets, readAssetFile } from '../view/assets';
-import { Venue, planWidth, venueMvr, venueOf, withDef } from '../view/venues';
+import { Venue, planWidth, venueBytes, venueMvr, venueOf } from '../view/venues';
 import type { LayerUse, VenueDef } from '../venue/types';
 import { meshOf } from '../core/mesh';
 import { download, loadAutosave, loadPlotFile, loadProjectorImage, pickFile, saveAutosave } from './files';
@@ -575,13 +576,39 @@ export class App {
     ];
   }
 
+  /** A venue's settings with what was changed on the item itself, its scale and which way up it is, put into them. */
+  private venueAsSet(m: Model): Venue | null {
+    const asset = getAsset(m.assetId);
+    if (asset?.format !== 'venue') return null;
+    const { def, geometry } = venueOf(asset.bytes);
+    return { def: { ...def, metresPerUnit: def.metresPerUnit * m.scale, zUp: def.zUp || m.zUp }, geometry };
+  }
+
   /** Save a venue on its own, for another show or another app. */
   private saveVenue(id: string) {
     const m = this.store.item(id) as Model;
+    const v = this.venueAsSet(m);
+    if (v) download(`${slug(m.name)}.venue.json`, new Blob([venueBytes({ def: { ...v.def, name: m.name }, geometry: v.geometry })], { type: 'application/json' }));
+  }
+
+  private savesBack(m: Model): boolean {
     const asset = getAsset(m.assetId);
-    if (asset?.format !== 'venue') return;
-    const { def } = venueOf(asset.bytes);
-    download(`${slug(m.name)}.venue.json`, new Blob([withDef(asset.bytes, { name: m.name, metresPerUnit: def.metresPerUnit * m.scale })], { type: 'application/json' }));
+    return asset?.format === 'venue' && canSaveToFeed(venueOf(asset.bytes).def.id);
+  }
+
+  /** Put a venue's size and layers right in the library it was opened from, for everyone. */
+  private async saveVenueBack(id: string, button: HTMLButtonElement) {
+    const v = this.venueAsSet(this.store.item(id) as Model);
+    if (!v) return;
+    button.disabled = true;
+    try {
+      await saveToFeed(v.def);
+      toast('Corrections saved. Everyone who opens this venue from now on gets it like this.');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'The corrections could not be saved.', 'error');
+    } finally {
+      button.disabled = false;
+    }
   }
 
   /** Save a venue as an MVR scene, standing where it stands here. */
@@ -960,6 +987,7 @@ export class App {
         h('div', { class: 'buttons' },
           isMesh ? h('button', { class: 'primary', title: 'Click two points a known distance apart and type the real distance', onclick: () => void this.calibrateModel(id) }, 'Set size from two points') : null,
           getAsset(it.assetId)?.format === 'venue' ? h('button', { title: 'Save this venue as a file for another show, or for Pixel Map Maker', onclick: () => this.saveVenue(id) }, 'Save as a venue file') : null,
+          this.savesBack(it) ? h('button', { title: 'Its size and layers go to the venue library for everyone. Its name here and where it stands do not.', onclick: (e: Event) => void this.saveVenueBack(id, e.currentTarget as HTMLButtonElement) }, 'Save corrections to the library') : null,
           getAsset(it.assetId)?.format === 'venue' ? h('button', { title: 'For Light and other software that reads MVR. Lines on the floor are left out.', onclick: () => void this.saveVenueMvr(id) }, 'Save as MVR') : null,
           plan ? null : h('button', { title: 'Turn it the other way up', onclick: () => { const m = this.store.item(id) as Model; this.store.patch(id, { roll: Math.abs(m.roll) > 90 ? 0 : 180 }); } }, 'Flip upside down'),
         ),

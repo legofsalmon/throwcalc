@@ -51,7 +51,7 @@ export function chooseFromLibrary(): Promise<ImportedVenue | null> {
           go.disabled = true;
           note.textContent = 'Fetching it…';
           try {
-            const venue = await fetchFeedVenue(link, list.value);
+            const venue = await fetchFeedVenue(link, list.value, venues.find((v) => v.id === list.value)?.updated);
             // Closed while it was on its way: they changed their mind.
             if (!dlg.open) return;
             picked = venue;
