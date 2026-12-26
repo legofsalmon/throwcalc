@@ -41,7 +41,7 @@ export async function readAssetFile(file: File): Promise<Asset> {
     const { bytes, notes } = await readVenueFile(file.name, await file.arrayBuffer());
     return keep({ id: newId('ast'), name: file.name.slice(0, 120), kind: 'mesh', format: 'venue', bytes, notes });
   }
-  if (!['glb', 'obj', 'ply', 'stl', 'splat', 'ksplat', 'spz'].includes(ext)) throw new Error('Use a .dxf plan, a venue file, a .glb, .obj, .ply or .stl model, or a .ply, .splat, .ksplat or .spz Gaussian splat.');
+  if (!['glb', 'obj', 'ply', 'stl', 'splat', 'ksplat', 'spz'].includes(ext)) throw new Error('Use a .dwg or .dxf plan, a venue file, a .glb, .obj, .ply or .stl model, or a .ply, .splat, .ksplat or .spz Gaussian splat.');
   const bytes = await file.arrayBuffer();
   let kind: Asset['kind'] = ext === 'splat' || ext === 'ksplat' || ext === 'spz' ? 'splat' : 'mesh';
   if (ext === 'ply') {

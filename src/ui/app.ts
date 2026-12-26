@@ -170,7 +170,7 @@ export class App {
 
     const setItems: [string, () => void][] = (Object.keys(BOX_PRESETS) as BoxKind[]).map((k) => [BOX_PRESETS[k].name, () => this.addBox(k)]);
     setItems.push(['Person', () => this.store.add(makePerson({ name: this.uniqueName('Person'), position: v3(1, 0, 1) }))]);
-    // A building from a DXF plan or a venue file, a scanned space, set piece or person (.glb, .obj, .ply, .stl), or a Gaussian splat as a backdrop.
+    // A building from a DWG or DXF plan or a venue file, a scanned space, set piece or person (.glb, .obj, .ply, .stl), or a Gaussian splat as a backdrop.
     setItems.push(['Import venue, 3D model or splat…', () => void this.addModel()]);
     setItems.push(['Venue from a library…', () => void this.addFromLibrary()]);
 
