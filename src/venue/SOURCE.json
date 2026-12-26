@@ -2,6 +2,7 @@
   "note": "Copied from pixelmapmaker/src/lib/venue. Change it there, then run its venue:sync.",
   "files": [
     "draw.ts",
+    "dwg.ts",
     "dxf.ts",
     "feed.ts",
     "file.ts",
@@ -11,5 +12,5 @@
     "types.ts",
     "zip.ts"
   ],
-  "sha256": "e10d52a0dca1819f94fbdd957872a2e836887d73c4b739b675427258842c7a82"
+  "sha256": "e51d0b6243c9b45258f8c4b0790eda61e73b2d9cb45c8e892235095b6d8015f7"
 }

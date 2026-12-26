@@ -66,6 +66,16 @@ describe('venues', () => {
     await expect(readAssetFile(fileOf('Hall.dwg', 'AC1032'))).rejects.toThrow('DXF');
   });
 
+  it('opens a DWG saved by AutoCAD', async () => {
+    // This app has no Node types, so the name is hidden from the checker.
+    const { readFileSync } = await import('node:fs' as string);
+    const bytes = readFileSync(new URL('./fixtures/saved-by-autocad.dwg', import.meta.url));
+    const file = { name: 'Hall.dwg', arrayBuffer: async () => new Uint8Array(bytes).buffer } as unknown as File;
+    const { def, geometry } = venueOf((await readAssetFile(file)).bytes);
+    expect(def.metresPerUnit).toBe(0.0254);
+    expect(geometry.kind === 'plan' && geometry.layers[0].lines.length).toBe(21);
+  });
+
   it('is kept inside a layout file', async () => {
     const a = await readAssetFile(fileOf('Hall.dxf', hall));
     const g = globalThis as any;
