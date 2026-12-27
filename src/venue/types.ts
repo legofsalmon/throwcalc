@@ -31,6 +31,43 @@ export interface VenueDef {
   zUp: boolean;
   /** Layers of a plan; a model has none. */
   layers: VenueLayer[];
+  /** What a job has where in it, when it was opened from a library with one. Never kept in a venue file. */
+  layout?: VenueLayout;
+}
+
+/** One thing in a job's layout, in metres round the venue's middle: its own middle on the floor, and its bottom edge `up` off it. */
+export interface LaidOut {
+  kind: 'screen' | 'deck' | 'truss' | 'speaker' | 'projector' | 'control' | 'seats' | 'other';
+  name: string;
+  x: number;
+  z: number;
+  up: number;
+  /** Degrees from facing the audience, anticlockwise from above. */
+  turn: number;
+  w: number;
+  h: number;
+  d: number;
+  hung: boolean;
+  /** Panels, for an LED screen. */
+  cols: number | null;
+  rows: number | null;
+}
+
+/** Something marked on the venue itself. A load limit is only ever what someone there typed. */
+export interface VenueSign {
+  kind: 'rigging' | 'power' | 'door' | 'route';
+  name: string;
+  at: [number, number][];
+  height: number | null;
+  loadKg: number | null;
+  supply: string;
+}
+
+export interface VenueLayout {
+  /** The job it is of; empty for the venue's marks alone. */
+  job: string;
+  items: LaidOut[];
+  marks: VenueSign[];
 }
 
 /** One run of points in the drawing's own units, x and y in turn. */

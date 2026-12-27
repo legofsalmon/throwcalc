@@ -10,7 +10,7 @@
  * and so photographs are opened one at a time: a phone cannot hold them all.
  */
 
-type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+import { closeGlb, openGlb, type Json } from './file';
 
 export interface FittedModel {
   glb: ArrayBuffer;
@@ -38,29 +38,6 @@ interface Part {
   uv: Float32Array | null;
   colour: Float32Array | null;
   indices: Uint32Array;
-}
-
-function open(glb: ArrayBuffer): { json: Json; bin: Uint8Array<ArrayBuffer> } {
-  const view = new DataView(glb);
-  const length = view.getUint32(12, true);
-  const json = JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, length))) as Json;
-  const at = 20 + length;
-  const bin = at + 8 <= glb.byteLength ? new Uint8Array(glb, at + 8, Math.min(view.getUint32(at, true), glb.byteLength - at - 8)) : new Uint8Array(0);
-  return { json, bin };
-}
-
-function close(json: Json, bin: Uint8Array): ArrayBuffer {
-  const text = new TextEncoder().encode(JSON.stringify(json));
-  const padded = Math.ceil(text.length / 4) * 4;
-  const body = Math.ceil(bin.length / 4) * 4;
-  const out = new Uint8Array(28 + padded + body);
-  const view = new DataView(out.buffer);
-  [0x46546c67, 2, out.length, padded, 0x4e4f534a].forEach((n, i) => view.setUint32(i * 4, n, true));
-  out.fill(32, 20, 20 + padded).set(text, 20);
-  view.setUint32(20 + padded, body, true);
-  view.setUint32(24 + padded, 0x004e4942, true);
-  out.set(bin, 28 + padded);
-  return out.buffer;
 }
 
 const WIDTH: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
@@ -378,13 +355,22 @@ async function slim(parts: Part[], most: number): Promise<{ parts: Slim[]; cell:
 async function shrunk(bytes: Uint8Array<ArrayBuffer>, type: string, side: number): Promise<Uint8Array<ArrayBuffer>> {
   const picture = await createImageBitmap(new Blob([bytes], { type }));
   const by = Math.min(1, side / Math.max(picture.width, picture.height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(picture.width * by));
-  canvas.height = Math.max(1, Math.round(picture.height * by));
-  canvas.getContext('2d')!.drawImage(picture, 0, 0, canvas.width, canvas.height);
-  picture.close();
-  const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/jpeg', 0.8));
-  canvas.width = canvas.height = 0; // Safari keeps a canvas's memory until it is told.
+  const width = Math.max(1, Math.round(picture.width * by));
+  const height = Math.max(1, Math.round(picture.height * by));
+  let blob: Blob | null;
+  // Off the page, where an app does this in a worker, there is no document to make a canvas in.
+  if (typeof document === 'undefined') {
+    const canvas = new OffscreenCanvas(width, height);
+    canvas.getContext('2d')!.drawImage(picture, 0, 0, width, height);
+    picture.close();
+    blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+  } else {
+    const canvas = Object.assign(document.createElement('canvas'), { width, height });
+    canvas.getContext('2d')!.drawImage(picture, 0, 0, width, height);
+    picture.close();
+    blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/jpeg', 0.8));
+    canvas.width = canvas.height = 0; // Safari keeps a canvas's memory until it is told.
+  }
   if (!blob) throw new Error('picture');
   return new Uint8Array(await blob.arrayBuffer());
 }
@@ -484,7 +470,7 @@ function write(json: Json, parts: Slim[], pictures: Map<number, { bytes: Uint8Ar
   const extensionsUsed = ['KHR_materials_unlit', 'KHR_texture_transform'].filter((e) => text.includes(e));
   const bin = new Uint8Array(length);
   chunks.forEach((c, i) => bin.set(c, bufferViews[i].byteOffset));
-  return close(
+  return closeGlb(
     {
       asset: { version: '2.0', generator: 'letissier/venue' },
       ...(extensionsUsed.length ? { extensionsUsed } : {}),
@@ -512,7 +498,7 @@ export async function fitModel(glb: ArrayBuffer, most: number, square: boolean):
   const big = glb.byteLength > most;
   let json: Json, bin: Uint8Array<ArrayBuffer>, parts: Part[];
   try {
-    ({ json, bin } = open(glb));
+    ({ json, bin } = openGlb(glb));
     const names: string[] = [...(json.extensionsUsed ?? []), ...(json.extensionsRequired ?? [])];
     if (names.some((e) => COMPRESSED.test(e)) || (json.extensionsRequired ?? []).some((e: string) => !HARMLESS.test(e))) return asItWas;
     await breathe();

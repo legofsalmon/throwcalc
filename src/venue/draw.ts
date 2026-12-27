@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { drawLayout } from './layout';
 import { closedShapes } from './plan';
 import type { PlanLayer, VenueDef } from './types';
 
@@ -77,6 +78,7 @@ export function drawPlan(def: VenueDef, layers: PlanLayer[], opacity: number): T
     }
     if (part.children.length) group.add(part);
   }
+  if (def.layout) group.add(drawLayout(def.layout));
   return group;
 }
 
@@ -133,6 +135,7 @@ export function drawModel(def: VenueDef, model: THREE.Object3D, opacity: number)
   });
   const group = new THREE.Group();
   group.add(upright);
+  if (def.layout) group.add(drawLayout(def.layout));
   return group;
 }
 

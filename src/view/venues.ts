@@ -19,11 +19,15 @@ const OPACITY = 1;
 
 const read = new WeakMap<ArrayBuffer, Venue>();
 
+/** A venue to keep in the show: with the job laid out in it, if it came with one. */
 export const venueBytes = (v: Venue): ArrayBuffer => {
-  const bytes = new TextEncoder().encode(JSON.stringify(packVenue(v.def, v.geometry))).buffer as ArrayBuffer;
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...packVenue(v.def, v.geometry), venue: v.def })).buffer as ArrayBuffer;
   read.set(bytes, v);
   return bytes;
 };
+
+/** And as a file for another show or app, which is the building alone: the job in it belongs to the job. */
+export const venueFile = (v: Venue): string => JSON.stringify(packVenue(v.def, v.geometry));
 
 /** A dropped-in DWG, DXF or venue file as the bytes to keep, with anything the person should know. */
 export async function readVenueFile(name: string, bytes: ArrayBuffer): Promise<{ bytes: ArrayBuffer; venue: Venue; notes: string[] }> {

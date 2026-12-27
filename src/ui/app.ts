@@ -21,7 +21,7 @@ import { MenuEntry, ask, contextMenu, h, toast } from './dom';
 import { chooseFromLibrary } from './library';
 import { canSaveToFeed, saveToFeed } from '../venue/feed';
 import { IMPORT_ACCEPT, type Asset, addVenue, changeVenue, exportAssets, getAsset, importAssets, loadMesh, persistAssets, readAssetFile } from '../view/assets';
-import { Venue, planWidth, venueBytes, venueMvr, venueOf } from '../view/venues';
+import { Venue, planWidth, venueFile, venueMvr, venueOf } from '../view/venues';
 import type { CutFrom } from '../venue/look';
 import type { LayerUse, VenueDef } from '../venue/types';
 import { meshOf } from '../core/mesh';
@@ -619,7 +619,7 @@ export class App {
   private saveVenue(id: string) {
     const m = this.store.item(id) as Model;
     const v = this.venueAsSet(m);
-    if (v) download(`${slug(m.name)}.venue.json`, new Blob([venueBytes({ def: { ...v.def, name: m.name }, geometry: v.geometry })], { type: 'application/json' }));
+    if (v) download(`${slug(m.name)}.venue.json`, new Blob([venueFile({ def: { ...v.def, name: m.name }, geometry: v.geometry })], { type: 'application/json' }));
   }
 
   private savesBack(m: Model): boolean {

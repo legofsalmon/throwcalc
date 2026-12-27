@@ -1,5 +1,6 @@
 import { importVenue, type ImportedVenue } from './importVenue';
-import type { VenueDef } from './types';
+import { normaliseLayout } from './file';
+import type { VenueDef, VenueLayout } from './types';
 
 /**
  * A company's own library of venues, read over the internet by a private
@@ -20,6 +21,10 @@ export interface FeedVenue {
   title: string;
   /** When it last changed there, given back with a correction so nobody's newer one is lost. */
   updated: string;
+  /** A job laid out in it, for a choice that brings that too. */
+  job?: string;
+  /** This link may also read what is marked on it. */
+  marks?: boolean;
 }
 export interface VenueFeed {
   /** Whose library it is. */
@@ -96,8 +101,14 @@ export async function listFeed(link: string): Promise<VenueFeed> {
   if (raw?.format !== 'letissier/venue-feed' || !Array.isArray(raw.venues)) throw new Error('That link did not answer with a list of venues.');
   if (raw.version !== 1) throw new Error('That venue library is newer than this app. Reload or update it, then try again.');
   const venues = (raw.venues as Array<Record<string, unknown> | null>)
-    .map((v) => ({ id: words(v?.id), venue: words(v?.venue), title: words(v?.title), updated: words(v?.updated) }))
-    .filter((v) => v.id && v.venue);
+    .map((v) => ({ id: words(v?.id), venue: words(v?.venue), title: words(v?.title), updated: words(v?.updated), jobs: v?.jobs }))
+    .filter((v) => v.id && v.venue)
+    .flatMap(({ jobs, ...v }): FeedVenue[] => {
+      if (!Array.isArray(jobs)) return [v];
+      // The venue on its own, then a choice for each job laid out in it.
+      return [{ ...v, marks: true }, ...(jobs as Array<Record<string, unknown> | null>).slice(0, 40).flatMap((j) => (words(j?.id) && words(j?.name) ? [{ ...v, id: `${v.id}${JOB}${words(j?.id)}`, marks: true, job: words(j?.name) }] : []))];
+    });
+  marked = new Set(venues.filter((v) => v.marks).map((v) => v.id));
   try {
     if (raw.canSave === true) localStorage.setItem(SAVES, link);
     else if (localStorage.getItem(SAVES) === link) localStorage.removeItem(SAVES);
@@ -107,11 +118,31 @@ export async function listFeed(link: string): Promise<VenueFeed> {
   return { from: words(raw.from) || 'the venue library', venues };
 }
 
+/** Between a venue's id and a job's, in the id of a choice that is both. */
+const JOB = '~job~';
+/** The choices that may be asked for what is marked and laid out on them, as the list last said. */
+let marked = new Set<string>();
+
+/** What is marked on a venue, and the job laid out in it where one was chosen. */
+async function layoutOf(link: string, plan: string, job: string | undefined): Promise<VenueLayout | null> {
+  const body = await ask(`${link}/${encodeURIComponent(plan)}/layout${job ? `?job=${encodeURIComponent(job)}` : ''}`, 60);
+  let raw: { format?: unknown; version?: unknown; job?: { name?: unknown } | null } | null = null;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    // Said below.
+  }
+  if (raw?.format !== 'letissier/venue-layout' || raw.version !== 1) throw new Error('The venue library is newer than this app. Reload or update it, then try again.');
+  return normaliseLayout({ ...raw, job: words(raw.job?.name) });
+}
+
 /** `updated` is the list's, given by an app that can save corrections back. */
 export async function fetchFeedVenue(link: string, id: string, updated?: string): Promise<ImportedVenue> {
-  const got = await importVenue('library.venue.json', await ask(`${link}/${encodeURIComponent(id)}`, 120));
-  if (updated) remember(got.def.id, { id, updated });
-  return got;
+  const [plan, job] = id.split(JOB);
+  const [layout, file] = await Promise.all([marked.has(id) ? layoutOf(link, plan, job) : null, ask(`${link}/${encodeURIComponent(plan)}`, 120, { headers: { accept: 'model/gltf-binary, application/json' } })]);
+  const got = await importVenue('library.venue.json', file);
+  if (updated) remember(got.def.id, { id: plan, updated });
+  return layout ? { ...got, def: { ...got.def, layout } } : got;
 }
 
 type Source = { id: string; updated: string };
@@ -169,5 +200,6 @@ export async function saveToFeed(def: VenueDef): Promise<void> {
 
 /** "Northbank Hall", with the drawing's own name only where the place has more than one. */
 export function feedLabel(v: FeedVenue, all: FeedVenue[]): string {
-  return v.title && all.filter((o) => o.venue === v.venue).length > 1 ? `${v.venue}: ${v.title}` : v.venue;
+  const place = v.title && all.filter((o) => o.venue === v.venue && !o.job).length > 1 ? `${v.venue}: ${v.title}` : v.venue;
+  return v.job ? `${place}, laid out for ${v.job}` : place;
 }
