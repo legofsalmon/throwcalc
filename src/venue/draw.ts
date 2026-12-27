@@ -22,14 +22,24 @@ export function drawPlan(def: VenueDef, layers: PlanLayer[], opacity: number): T
   const Z = (y: number) => -(y - oy) * m;
   const settings = new Map(def.layers.map((l) => [l.name, l]));
 
-  const flat: number[] = [];
-  const walls: number[] = [];
-  const tops: number[] = [];
-  const platforms: THREE.BufferGeometry[] = [];
+  const positions = (p: number[]) => new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+  const paint = {
+    flat: new THREE.LineBasicMaterial({ color: LINE, transparent: true, opacity: 0.8 }),
+    tops: new THREE.LineBasicMaterial({ color: LINE, transparent: true, opacity: Math.min(1, opacity + 0.3) }),
+    walls: new THREE.MeshStandardMaterial({ color: WALL, roughness: 0.9, side: THREE.DoubleSide, ...seeThrough(opacity) }),
+    platform: new THREE.MeshStandardMaterial({ color: PLATFORM, roughness: 0.9, ...seeThrough(Math.max(opacity, 0.7)) }),
+  };
 
+  // Each layer is a group of its own, so any of them can be taken off and put back.
   for (const layer of layers) {
     const { use, height } = settings.get(layer.name) ?? { use: 'lines' as const, height: 0 };
     if (use === 'hidden') continue;
+    const part = new THREE.Group();
+    part.userData.venueLayer = layer.name;
+    const flat: number[] = [];
+    const walls: number[] = [];
+    const tops: number[] = [];
+    const platforms: THREE.BufferGeometry[] = [];
     for (const { points, closed } of layer.lines) {
       const count = points.length / 2;
       for (let i = 0; i < (closed ? count : count - 1); i++) {
@@ -41,34 +51,31 @@ export function drawPlan(def: VenueDef, layers: PlanLayer[], opacity: number): T
         tops.push(ax, height, az, bx, height, bz);
       }
     }
-    if (use !== 'platform') continue;
-    for (const shape of closedShapes(layer.lines, JOIN_M / m)) {
-      const corners: THREE.Vector2[] = [];
-      for (let i = 0; i < shape.length; i += 2) corners.push(new THREE.Vector2(X(shape[i]), -Z(shape[i + 1])));
-      platforms.push(
-        new THREE.ExtrudeGeometry(new THREE.Shape(corners), { depth: height, bevelEnabled: false }).rotateX(-Math.PI / 2)
-      );
+    if (use === 'platform') {
+      for (const shape of closedShapes(layer.lines, JOIN_M / m)) {
+        const corners: THREE.Vector2[] = [];
+        for (let i = 0; i < shape.length; i += 2) corners.push(new THREE.Vector2(X(shape[i]), -Z(shape[i + 1])));
+        platforms.push(
+          new THREE.ExtrudeGeometry(new THREE.Shape(corners), { depth: height, bevelEnabled: false }).rotateX(-Math.PI / 2)
+        );
+      }
     }
-  }
-
-  const positions = (p: number[]) => new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
-  const lines = (p: number[], strength: number) => {
-    if (p.length) group.add(new THREE.LineSegments(positions(p), new THREE.LineBasicMaterial({ color: LINE, transparent: true, opacity: strength })));
-  };
-  lines(flat, 0.8);
-  lines(tops, Math.min(1, opacity + 0.3));
-  if (walls.length) {
-    const geometry = positions(walls);
-    geometry.computeVertexNormals();
-    group.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: WALL, roughness: 0.9, side: THREE.DoubleSide, ...seeThrough(opacity) })));
-  }
-  if (platforms.length) {
-    const merged = mergeGeometries(platforms, true);
-    for (const g of platforms) g.dispose();
-    const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: PLATFORM, roughness: 0.9, ...seeThrough(Math.max(opacity, 0.7)) }));
-    // One drawn thing, but each group of it is a platform of its own.
-    mesh.userData.eachGroup = 'Platform';
-    group.add(mesh);
+    if (flat.length) part.add(new THREE.LineSegments(positions(flat), paint.flat));
+    if (tops.length) part.add(new THREE.LineSegments(positions(tops), paint.tops));
+    if (walls.length) {
+      const geometry = positions(walls);
+      geometry.computeVertexNormals();
+      part.add(new THREE.Mesh(geometry, paint.walls));
+    }
+    if (platforms.length) {
+      const merged = mergeGeometries(platforms, true);
+      for (const g of platforms) g.dispose();
+      const mesh = new THREE.Mesh(merged, paint.platform);
+      // One drawn thing, but each group of it is a platform of its own.
+      mesh.userData.eachGroup = 'Platform';
+      part.add(mesh);
+    }
+    if (part.children.length) group.add(part);
   }
   return group;
 }
@@ -120,6 +127,8 @@ export function drawModel(def: VenueDef, model: THREE.Object3D, opacity: number)
       // Glass in the model stays clearer than its walls.
       const own = (one.userData.venueOpacity ??= one.opacity) as number;
       Object.assign(one, seeThrough(own * opacity), { side: THREE.DoubleSide, needsUpdate: true });
+      // Metal is black with nothing round it to reflect, and a scan that says nothing about it counts as metal.
+      if ('metalness' in one) one.metalness = 0;
     }
   });
   const group = new THREE.Group();

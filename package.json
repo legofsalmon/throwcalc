@@ -15,10 +15,10 @@
     "@node-projects/acad-ts": "3.11.0",
     "@vercel/blob": "^2.9.0",
     "pdfjs-dist": "^6.5.438",
-    "three": "^0.170.0"
+    "three": "0.187.0"
   },
   "devDependencies": {
-    "@types/three": "^0.170.0",
+    "@types/three": "0.187.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"

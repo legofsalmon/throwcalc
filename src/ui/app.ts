@@ -22,6 +22,7 @@ import { chooseFromLibrary } from './library';
 import { canSaveToFeed, saveToFeed } from '../venue/feed';
 import { IMPORT_ACCEPT, type Asset, addVenue, changeVenue, exportAssets, getAsset, importAssets, loadMesh, persistAssets, readAssetFile } from '../view/assets';
 import { Venue, planWidth, venueBytes, venueMvr, venueOf } from '../view/venues';
+import type { CutFrom } from '../venue/look';
 import type { LayerUse, VenueDef } from '../venue/types';
 import { meshOf } from '../core/mesh';
 import { download, loadAutosave, loadPlotFile, loadProjectorImage, pickFile, saveAutosave } from './files';
@@ -530,6 +531,36 @@ export class App {
     } as Partial<Item>, true, true);
   }
 
+  /** Look into a building: cut it away from above, the front or one side. Only the view changes, never the layout. */
+  private cutFields(id: string): HTMLElement[] {
+    const ways = [['', 'Whole building'], ['top', 'Cut from above'], ['front', 'Cut from the front'], ['side', 'Cut from the right']] as const;
+    const way = h('select', { 'aria-label': 'Look inside' }, ways.map(([value, label]) => h('option', { value }, label)));
+    const at = h('input', { type: 'range', min: 0, max: 1000, 'aria-label': 'How far it is cut' });
+    const said = h('span', { class: 'unit' });
+    const show = () => {
+      const cut = this.view?.venueCut;
+      way.value = cut?.from ?? '';
+      at.disabled = !cut;
+      const reach = cut && this.view!.venueReach(id, cut.from);
+      if (!cut || !reach) { said.textContent = ''; return; }
+      if (document.activeElement !== at) at.value = String(Math.round((1000 * (cut.at - reach[0])) / Math.max(reach[1] - reach[0], 0.01)));
+      said.textContent = fmtLen(cut.at, this.units);
+    };
+    const cut = (part: number) => {
+      const from = way.value as CutFrom;
+      const reach = from && this.view?.venueReach(id, from);
+      this.view?.cutVenue(reach ? { from, at: reach[0] + (reach[1] - reach[0]) * part } : null);
+      show();
+    };
+    way.addEventListener('change', () => { at.value = '500'; cut(0.5); });
+    at.addEventListener('input', () => cut(Number(at.value) / 1000));
+    this.syncers.push(show);
+    return [h('div', { class: 'grid2' },
+      h('label', { class: 'field', title: 'Only changes what you see. The building still blocks beams.' }, h('span', { class: 'lbl' }, 'Look inside'), way),
+      h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Cut at ', said), at),
+    )];
+  }
+
   /** The panel for a venue drawn from a plan: how wide it is and what each layer is. */
   private planFields(id: string, plan: Venue): HTMLElement[] {
     const def = () => this.planOf(id)?.def;
@@ -977,6 +1008,7 @@ export class App {
       });
       const isMesh = it.kind === 'mesh';
       const plan = this.planOf(id);
+      if (getAsset(it.assetId)?.format === 'venue') body.push(...this.cutFields(id));
       if (plan) body.push(...this.planFields(id, plan));
       body.push(
         info,

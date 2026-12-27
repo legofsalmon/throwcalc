@@ -5,6 +5,10 @@ import type { VenueDef, VenueGeometry } from './types';
 
 export const VENUE_ACCEPT = '.dxf,.dwg,.glb,.gltf,.json,model/gltf-binary,application/json';
 const MAX_BYTES = 80 * 1024 * 1024;
+/** A phone scan is large before it is made smaller; past this a phone runs out of memory. */
+const MAX_MODEL_BYTES = 250 * 1024 * 1024;
+/** What scanning apps save besides a GLB. */
+const OTHER_MODELS = /^(obj|fbx|usdz|usd|usda|usdc|stl|ply|las|laz|dae|splat|spz|xyz|pts|e57|3ds|skp|blend|zip)$/;
 
 export interface ImportedVenue {
   def: VenueDef;
@@ -38,11 +42,38 @@ async function readDwg(bytes: ArrayBuffer) {
   return part.parseDwg(bytes);
 }
 
-/** Read a drawing, a model or a saved venue. Throws with what to do about it. */
-export async function importVenue(fileName: string, bytes: ArrayBuffer): Promise<ImportedVenue> {
+/** A model made small enough to keep, with what that took. */
+async function fitted(def: VenueDef, glb: ArrayBuffer, most: number, square: boolean): Promise<{ glb: ArrayBuffer; notes: string[] }> {
+  let part: typeof import('./scan');
+  try {
+    part = await import('./scan');
+  } catch {
+    // A model that fits is kept as it came.
+    if (glb.byteLength <= most) return { glb, notes: [] };
+    throw new Error('The part that makes models smaller could not be loaded. Check the connection and try again.');
+  }
+  const made = await part.fitModel(glb, most, square);
+  if (made.joinedTo === null) return { glb: made.glb, notes: [] };
+  const mb = (n: number) => `${Math.max(1, Math.round(n / 1048576))} MB`;
+  return {
+    glb: made.glb,
+    notes: [
+      `The model was made smaller, from ${mb(glb.byteLength)} to ${mb(made.glb.byteLength)}. Its size is the same, but details smaller than about ${sizeInWords(made.joinedTo * def.metresPerUnit)} are gone${made.pictures ? ' and its pictures are less sharp' : ''}.`,
+    ],
+  };
+}
+
+/**
+ * Read a drawing, a model or a saved venue. Throws with what to do about it.
+ * A model over `mostModelBytes` is made smaller, for an app that can only keep so much.
+ */
+export async function importVenue(fileName: string, bytes: ArrayBuffer, mostModelBytes = MAX_BYTES): Promise<ImportedVenue> {
   const ext = /\.([a-z0-9]+)$/i.exec(fileName)?.[1].toLowerCase() ?? '';
   if (ext === 'gltf') throw new Error('A .gltf keeps its shapes in separate files. Export it as a single .glb instead.');
-  if (bytes.byteLength > MAX_BYTES) {
+  if (ext === 'glb' && bytes.byteLength > MAX_MODEL_BYTES) {
+    throw new Error(`That model is ${Math.round(bytes.byteLength / 1048576)} MB and the most this can take is 250 MB. Scan it in parts, or export it with fewer triangles.`);
+  }
+  if (ext !== 'glb' && bytes.byteLength > MAX_BYTES) {
     throw new Error(`That file is ${Math.round(bytes.byteLength / 1048576)} MB and the most this can take is 80 MB. Purge the drawing, or export only the parts you need.`);
   }
   const name = fileName.replace(/(\.venue)?\.[a-z0-9]+$/i, '').replace(/[_]+/g, ' ').trim() || 'Venue';
@@ -54,20 +85,23 @@ export async function importVenue(fileName: string, bytes: ArrayBuffer): Promise
     } catch {
       throw new Error('That file is not a venue.');
     }
-    return { ...unpackVenue(raw), notes: [] };
+    const { def, geometry } = unpackVenue(raw);
+    if (geometry.kind === 'plan' || geometry.glb.byteLength <= mostModelBytes) return { def, geometry, notes: [] };
+    const { glb, notes } = await fitted(def, geometry.glb, mostModelBytes, false);
+    return { def, geometry: { kind: 'model', glb }, notes };
   }
 
   if (ext === 'glb') {
     if (new TextDecoder('latin1').decode(new Uint8Array(bytes, 0, Math.min(4, bytes.byteLength))) !== 'glTF') {
       throw new Error('That file does not read as a GLB model.');
     }
-    return {
-      def: { id: await hash(bytes), name, kind: 'model', fileName, metresPerUnit: 1, origin: [0, 0], zUp: false, layers: [] },
-      geometry: { kind: 'model', glb: bytes },
-      notes: [],
-    };
+    // Named by the file it came from, so the same scan is the same venue whichever app made it smaller.
+    const def: VenueDef = { id: await hash(bytes), name, kind: 'model', fileName, metresPerUnit: 1, origin: [0, 0], zUp: false, layers: [] };
+    const { glb, notes } = await fitted(def, bytes, mostModelBytes, true);
+    return { def, geometry: { kind: 'model', glb }, notes };
   }
 
+  if (OTHER_MODELS.test(ext)) throw new Error(`This cannot open a .${ext}. Export the scan or model again as a GLB (some apps call it glTF) and choose that.`);
   if (ext !== 'dxf' && ext !== 'dwg') throw new Error('Choose a .dwg or .dxf drawing, a .glb model or a .venue.json file.');
 
   const drawing = isDwg(bytes) ? await readDwg(bytes) : parseDxf(decodeDxf(bytes));

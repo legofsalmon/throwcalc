@@ -14,8 +14,8 @@ import type { VenueDef, VenueGeometry } from '../venue/types';
 
 export interface Venue { def: VenueDef; geometry: VenueGeometry }
 
-/** Enough to see the walls by, while still seeing the rig inside them. */
-const OPACITY = 0.4;
+/** Solid. What stands in the way of the view thins out as it is drawn: see src/venue/look.ts. */
+const OPACITY = 1;
 
 const read = new WeakMap<ArrayBuffer, Venue>();
 
