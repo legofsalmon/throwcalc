@@ -3,7 +3,7 @@ import { meshOf, rayMesh } from '../src/core/mesh';
 import { v3 } from '../src/core/vec';
 import source from '../src/venue/SOURCE.json';
 import { addVenue, changeVenue, exportAssets, getAsset, importAssets, loadMesh, readAssetFile } from '../src/view/assets';
-import { planWidth, venueOf } from '../src/view/venues';
+import { planWidth, venueBytes, venueFile, venueOf } from '../src/view/venues';
 
 const line = (layer: string, x1: number, y1: number, x2: number, y2: number) => [0, 'LINE', 8, layer, 10, x1, 20, y1, 11, x2, 21, y2];
 /** A 20 × 12 m hall in millimetres, with a stray line far off to one side. */
@@ -33,6 +33,15 @@ describe('venues', () => {
     const inside = v3(10 - 30, 2, 0);
     expect(rayMesh(m, inside, v3(0, 0, -1))!.t).toBeCloseTo(6, 3);
     expect(rayMesh(m, v3(inside.x, 5, 0), v3(0, 0, -1))).toBeNull();
+  });
+
+  it('a job laid out in a venue stays with the show and out of the file saved from it', () => {
+    const layout = { job: 'Gala', items: [{ kind: 'deck' as const, name: 'Stage', x: 0, z: -4, up: 0, turn: 0, w: 8, h: 1, d: 4, hung: false, cols: null, rows: null }], marks: [] };
+    const def = { id: 'a', name: 'Hall', kind: 'plan' as const, fileName: '', metresPerUnit: 1, origin: [0, 0] as [number, number], zUp: false, layers: [], layout };
+    const v = { def, geometry: { kind: 'plan' as const, layers: [] } };
+    // A copy, as one read back from the show's own store is.
+    expect(venueOf(venueBytes(v).slice(0)).def.layout).toEqual(layout);
+    expect(venueFile(v)).not.toContain('Gala');
   });
 
   it('a venue from a library is kept as if its file had been imported', async () => {

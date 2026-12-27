@@ -16,6 +16,20 @@ export interface VenueObject {
   colour: [number, number, number];
 }
 
+/** Several objects of one colour as one. */
+function together(all: VenueObject[]): VenueObject {
+  const positions = new Float32Array(all.reduce((n, o) => n + o.positions.length, 0));
+  const indices = new Uint32Array(all.reduce((n, o) => n + o.indices.length, 0));
+  let [p, i] = [0, 0];
+  for (const o of all) {
+    positions.set(o.positions, p);
+    indices.set(o.indices.map((v) => v + p / 3), i);
+    p += o.positions.length;
+    i += o.indices.length;
+  }
+  return { ...all[0], positions, indices };
+}
+
 /** Everything solid in what was drawn, where it stands. */
 export function objectsIn(drawn: THREE.Object3D): VenueObject[] {
   drawn.updateMatrixWorld(true);
@@ -63,10 +77,13 @@ export function objectsIn(drawn: THREE.Object3D): VenueObject[] {
     }
     const copies = mesh as THREE.InstancedMesh;
     if (!copies.isInstancedMesh) return add(mesh.name || 'Venue', mesh, mesh.matrixWorld, 0, total);
+    const from = out.length;
     for (let i = 0; i < copies.count; i++) {
       copies.getMatrixAt(i, place);
       add(mesh.name || 'Venue', mesh, place.premultiply(mesh.matrixWorld), 0, total);
     }
+    // A block of seats is one thing to whoever opens the scene, not five hundred.
+    if (mesh.userData.asOne && out.length > from) out.push(together(out.splice(from)));
   });
   return out;
 }

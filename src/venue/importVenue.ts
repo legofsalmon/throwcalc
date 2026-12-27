@@ -1,5 +1,5 @@
 import { decodeDxf, isDwg, parseDxf } from './dxf';
-import { unpackVenue } from './file';
+import { isGlb, readVenue } from './file';
 import { guessUnits, guessUse, middleOf, planExtent } from './plan';
 import type { VenueDef, VenueGeometry } from './types';
 
@@ -78,23 +78,18 @@ export async function importVenue(fileName: string, bytes: ArrayBuffer, mostMode
   }
   const name = fileName.replace(/(\.venue)?\.[a-z0-9]+$/i, '').replace(/[_]+/g, ' ').trim() || 'Venue';
 
-  if (ext === 'json') {
-    let raw: unknown;
-    try {
-      raw = JSON.parse(new TextDecoder().decode(bytes));
-    } catch {
-      throw new Error('That file is not a venue.');
-    }
-    const { def, geometry } = unpackVenue(raw);
+  if (ext === 'glb' && !isGlb(bytes)) throw new Error('That file does not read as a GLB model.');
+  // A venue kept before, as either kind of file: its settings come with it.
+  const kept = ext === 'json' || ext === 'glb' ? readVenue(bytes) : null;
+  if (ext === 'json' && !kept) throw new Error('That file is a model, not a venue. Import it as a .glb.');
+  if (kept) {
+    const { def, geometry } = kept;
     if (geometry.kind === 'plan' || geometry.glb.byteLength <= mostModelBytes) return { def, geometry, notes: [] };
     const { glb, notes } = await fitted(def, geometry.glb, mostModelBytes, false);
     return { def, geometry: { kind: 'model', glb }, notes };
   }
 
   if (ext === 'glb') {
-    if (new TextDecoder('latin1').decode(new Uint8Array(bytes, 0, Math.min(4, bytes.byteLength))) !== 'glTF') {
-      throw new Error('That file does not read as a GLB model.');
-    }
     // Named by the file it came from, so the same scan is the same venue whichever app made it smaller.
     const def: VenueDef = { id: await hash(bytes), name, kind: 'model', fileName, metresPerUnit: 1, origin: [0, 0], zUp: false, layers: [] };
     const { glb, notes } = await fitted(def, bytes, mostModelBytes, true);

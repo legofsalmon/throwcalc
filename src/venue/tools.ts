@@ -23,6 +23,8 @@ export interface ToolsIn {
   render: () => void;
   /** The tape measure was picked up or put down, so a press means something else. */
   onMeasuring?: (on: boolean) => void;
+  /** Something was measured, in metres as it is drawn, or its length was cleared away. */
+  onMeasured?: (length: number | null) => void;
   /** The app has a list of the layers of its own, so it needs no second one. */
   noLayers?: () => boolean;
 }
@@ -160,6 +162,7 @@ export function venueTools(t: ToolsIn): VenueTools {
       o.geometry.dispose();
       (o.material as THREE.Material).dispose();
     }
+    if (labels.length) t.onMeasured?.(null);
     for (const l of labels.splice(0)) l.el.remove();
   };
   const setMeasuring = (to: boolean) => {
@@ -188,6 +191,7 @@ export function venueTools(t: ToolsIn): VenueTools {
       const label = make('span', 'venue-length', lengthInWords(from, at));
       t.over.append(label);
       labels.push({ el: label, at: from.clone().add(at).multiplyScalar(0.5) });
+      t.onMeasured?.(from.distanceTo(at));
       from = null;
       say();
       said.textContent = `${label.textContent}. ${said.textContent}`;

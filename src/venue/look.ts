@@ -49,6 +49,13 @@ float venueSeen() {
   return mix(1.0, venueFaint, inWay);
 }`;
 
+/** Every part of the building. What a job stands in it is not a wall to be seen through, nor cut. */
+function throughBuilding(o: THREE.Object3D, each: (o: THREE.Object3D) => void) {
+  if (o.userData.venueKit) return;
+  each(o);
+  for (const c of [...o.children]) throughBuilding(c, each);
+}
+
 /** Dress what was drawn. It must already be where it stands. */
 export function dressVenue(drawn: THREE.Object3D): VenueLook {
   drawn.updateMatrixWorld(true);
@@ -117,7 +124,7 @@ export function dressVenue(drawn: THREE.Object3D): VenueLook {
   const each = (m: THREE.Material | THREE.Material[], f: (one: THREE.Material) => THREE.Material) => (Array.isArray(m) ? m.map(f) : f(m));
 
   const parts: Array<THREE.Mesh | THREE.LineSegments> = [];
-  drawn.traverse((o) => {
+  throughBuilding(drawn, (o) => {
     if ((o as THREE.Mesh).isMesh || (o as THREE.LineSegments).isLineSegments) parts.push(o as THREE.Mesh);
   });
   for (const o of parts) {
@@ -169,7 +176,10 @@ export function dressVenue(drawn: THREE.Object3D): VenueLook {
     },
     moved: settle,
     dispose() {
-      for (const g of ghosts) g.removeFromParent();
+      for (const g of ghosts) {
+        g.removeFromParent();
+        (g as Partial<THREE.InstancedMesh>).dispose?.();
+      }
       for (const [o, material] of before) o.material = material;
       for (const m of mine) m.dispose();
     },
@@ -181,6 +191,12 @@ export interface LayerIn {
   objects: THREE.Object3D[];
 }
 
+function holdsKit(o: THREE.Object3D): boolean {
+  let found = !!o.userData.venueKit;
+  o.traverse((c) => (found ||= !!c.userData.venueKit));
+  return found;
+}
+
 /** What can be taken off what was drawn: a plan's layers, or a model's named parts. */
 export function layersIn(drawn: THREE.Object3D): LayerIn[] {
   const found = new Map<string, THREE.Object3D[]>();
@@ -189,16 +205,19 @@ export function layersIn(drawn: THREE.Object3D): LayerIn[] {
     if (has) has.push(o);
     else found.set(name, [o]);
   };
+  const kit: THREE.Object3D[] = [];
   drawn.traverse((o) => {
     if (typeof o.userData.venueLayer === 'string') add(o.userData.venueLayer, o);
+    if (typeof o.userData.venueKit === 'string') kit.push(o);
   });
   if (!found.size) {
     // A model's parts are the first place its tree divides.
-    const real = (o: THREE.Object3D) => o.children.filter((c) => !c.userData.venueGhost);
+    const real = (o: THREE.Object3D) => o.children.filter((c) => !c.userData.venueGhost && !holdsKit(c));
     let at = drawn;
     while (real(at).length === 1) at = real(at)[0];
     for (const o of real(at)) if (o.name) add(o.name.replace(/[_ .-]*\d+$/, '').replace(/_/g, ' ') || o.name, o);
   }
+  for (const o of kit) add(o.userData.venueKit as string, o);
   return found.size > 1 && found.size <= 60 ? [...found].map(([name, objects]) => ({ name, objects })) : [];
 }
 
@@ -271,7 +290,7 @@ export function daylight({ floor, shadow = 0.28 }: { floor?: string; shadow?: nu
 
 /** Which of what was drawn throws a shadow. A model's roof would put its whole inside in the dark, so only a plan's walls do. */
 export function castShadows(drawn: THREE.Object3D, kind: 'plan' | 'model') {
-  drawn.traverse((o) => {
+  throughBuilding(drawn, (o) => {
     if (!(o as THREE.Mesh).isMesh || o.userData.venueGhost) return;
     o.castShadow = kind === 'plan';
     // A plan's walls have no thickness, so each would shade itself in stripes.
