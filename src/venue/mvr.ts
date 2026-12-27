@@ -53,7 +53,7 @@ export function objectsIn(drawn: THREE.Object3D): VenueObject[] {
 
   drawn.traverse((o) => {
     const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh || !mesh.geometry.getAttribute('position')) return;
+    if (!mesh.isMesh || o.userData.venueGhost || !mesh.geometry.getAttribute('position')) return;
     const { geometry } = mesh;
     const total = geometry.index?.count ?? geometry.getAttribute('position').count;
     const each = mesh.userData.eachGroup as string | undefined;

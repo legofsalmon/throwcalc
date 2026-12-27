@@ -7,7 +7,9 @@ import { Item, Measure, Model, Plot, Projector, aspectOf, measureLengths, plotHe
 import { fmtLen } from '../core/units';
 import { DEG, Vec3 } from '../core/vec';
 import type { Store } from '../state/store';
+import { venueOf } from './venues';
 import { getAsset, loadMesh, parsedMesh, restoreAsset } from './assets';
+import { castShadows, dressVenue, type Cut, type CutFrom, type VenueLook } from '../venue/look';
 import { boxModel, personModel, projectorModel, screenModel } from './models';
 import { RotateGizmo } from './rotate-gizmo';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -20,6 +22,10 @@ interface Entry {
   key: string;
   outline: THREE.LineSegments;
   label: THREE.Sprite | null;
+  /** How a venue is seen into. Taken off before its group is thrown away. */
+  look?: VenueLook;
+  /** Where it stood when its look was last told. */
+  stood?: string;
 }
 
 const SELECT_COLOR = 0xffd166;
@@ -28,7 +34,7 @@ const LABEL_SIZE = 0.024;
 
 /** Stands in for an imported mesh when picking: tests the click against the same triangle tree the light maths uses. */
 class MeshPick extends THREE.Object3D {
-  constructor(private mesh: TriMesh) { super(); }
+  constructor(private mesh: TriMesh, private shown: (p: THREE.Vector3) => boolean = () => true) { super(); }
   override raycast(raycaster: THREE.Raycaster, intersects: THREE.Intersection[]) {
     const inv = new THREE.Matrix4().copy(this.matrixWorld).invert();
     const o = raycaster.ray.origin.clone().applyMatrix4(inv);
@@ -39,6 +45,8 @@ class MeshPick extends THREE.Object3D {
     const point = o.addScaledVector(d, hit.t).applyMatrix4(this.matrixWorld);
     const distance = raycaster.ray.origin.distanceTo(point);
     if (distance < raycaster.near || distance > raycaster.far) return;
+    // A wall that has been cut away or thinned out is not what was pointed at.
+    if (!this.shown(point)) return;
     intersects.push({ distance, point, object: this });
   }
 }
@@ -83,6 +91,8 @@ export class Viewport {
   mode: GizmoMode = 'translate';
   showBeams = true;
   showLabels = true;
+  /** The venues are cut away above, in front of or to the right of a line. Only for looking: never saved. */
+  private cutAt: Cut | null = null;
   /** Called for a right-click or long press: the item under the pointer (or null) and where. */
   onContext: ((id: string | null, x: number, y: number) => void) | null = null;
 
@@ -94,7 +104,7 @@ export class Viewport {
     this.renderer.domElement.style.touchAction = 'none';
 
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     // Soft studio reflections so metal (truss, lens, trim) reads as metal.
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -182,6 +192,7 @@ export class Viewport {
       if (this.needsRender) {
         this.needsRender = false;
         this.scaleLabels();
+        for (const e of this.entries.values()) e.look?.see(this.camera, this.orbit.target);
         this.rotator.update(this.camera, this.container.clientHeight);
         this.renderer.render(this.scene, this.camera);
       }
@@ -310,6 +321,7 @@ export class Viewport {
     for (const [id, e] of this.entries) {
       if (!ids.has(id)) {
         this.items.remove(e.group);
+        e.look?.dispose();
         disposeTree(e.group);
         this.entries.delete(id);
       }
@@ -330,6 +342,7 @@ export class Viewport {
         if (e) {
           if (this.gizmo.object === e.group) this.gizmo.detach();
           this.items.remove(e.group);
+          e.look?.dispose();
           disposeTree(e.group);
         }
         e = this.build(it, key);
@@ -339,6 +352,8 @@ export class Viewport {
       e.group.position.set(it.position.x, it.position.y, it.position.z);
       e.group.rotation.set(it.pitch * DEG, it.yaw * DEG, it.roll * DEG, 'YXZ');
       e.group.visible = it.visible;
+      const stands = [it.position.x, it.position.y, it.position.z, it.yaw, it.pitch, it.roll].join();
+      if (e.look && e.stood !== stands) { e.stood = stands; e.look.moved(); }
       e.outline.visible = this.store.isSelected(it.id);
       // A measurement's label is the measurement, so it stays on when name labels are hidden.
       if (e.label) e.label.visible = this.showLabels || it.type === 'measure';
@@ -397,6 +412,7 @@ export class Viewport {
     g.userData.id = it.id;
     g.rotation.order = 'YXZ';
     let labelY = 0.3;
+    let look: VenueLook | undefined;
     switch (it.type) {
       case 'projector': {
         const m = projectorModel(it);
@@ -408,6 +424,7 @@ export class Viewport {
         const m = this.importedModel(it);
         g.add(...m.objects);
         labelY = m.labelY;
+        look = m.look;
         break;
       }
       case 'screen': {
@@ -469,11 +486,12 @@ export class Viewport {
       label.userData.noPick = true;
       g.add(label);
     }
-    return { group: g, key, outline, label };
+    return { group: g, key, outline, label, look };
   }
 
   /** An imported mesh, or a stand-in box while it loads (or if its file is missing). */
-  private importedModel(it: Model): { objects: THREE.Object3D[]; labelY: number } {
+  private importedModel(it: Model): { objects: THREE.Object3D[]; labelY: number; look?: VenueLook } {
+    let look: VenueLook | undefined;
     const inner = new THREE.Group();
     inner.scale.setScalar(it.scale);
     const top = it.size.y * it.scale;
@@ -493,7 +511,13 @@ export class Viewport {
       copy.traverse((o) => { o.raycast = () => {}; });
       orient.add(copy);
       inner.add(orient);
-      if (ready.triangles) inner.add(new MeshPick(mesh));
+      const asset = getAsset(it.assetId);
+      if (asset?.format === 'venue') {
+        castShadows(copy, venueOf(asset.bytes).geometry.kind);
+        look = dressVenue(copy);
+        look.cut(this.cutAt);
+      }
+      if (ready.triangles) inner.add(new MeshPick(mesh, look?.shown));
     } else {
       const s = it.size;
       const box = new THREE.LineSegments(
@@ -504,7 +528,26 @@ export class Viewport {
       inner.add(box);
       this.loadAsset(it.assetId);
     }
-    return { objects: [inner], labelY: top + 0.3 };
+    return { objects: [inner], labelY: top + 0.3, look };
+  }
+
+  get venueCut(): Cut | null { return this.cutAt; }
+
+  /** Cut the venues away to see in. */
+  cutVenue(to: Cut | null) {
+    this.cutAt = to;
+    for (const e of this.entries.values()) e.look?.cut(to);
+    this.requestRender();
+  }
+
+  /** How far one venue reaches the way it is cut. */
+  venueReach(id: string, from: CutFrom): [number, number] | null {
+    const e = this.entries.get(id);
+    if (!e?.look) return null;
+    e.group.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(e.group.children[0]);
+    const axis = ({ top: 'y', front: 'z', side: 'x' } as const)[from];
+    return box.isEmpty() ? null : [box.min[axis], box.max[axis]];
   }
 
   private loadAsset(assetId: string) {
