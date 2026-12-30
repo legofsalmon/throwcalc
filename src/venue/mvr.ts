@@ -1,12 +1,22 @@
 /**
- * A venue as an MVR scene, which lighting and previs software reads.
+ * A venue as an MVR scene, which lighting, previs and sound prediction
+ * software reads.
  *
- * Every solid thing goes in as a scene object with its own GLB, already in its
- * place, so nothing depends on how a reader treats a matrix. Lines on the floor
- * have no surface, so they cannot go.
+ * Every solid thing goes in with its own GLB, already in its place, so nothing
+ * depends on how a reader treats a matrix. Lines on the floor have no surface,
+ * so they cannot go. What a reader cannot work out from a shape is said in
+ * words it already knows: each thing's own name, a class to hide its kind by,
+ * and MVR's own kinds for a screen, a truss and a projector, which programs
+ * sort a rig by. A plan gets the floor nobody draws.
  */
 import * as THREE from 'three';
+import type { VenueFloor } from './draw';
+import type { LaidOut } from './types';
 import { zip } from './zip';
+
+/** The kinds MVR has its own word for; anything else is a plain scene object. */
+const KINDS: Partial<Record<LaidOut['kind'], 'VideoScreen' | 'Truss' | 'Projector'>> = { screen: 'VideoScreen', truss: 'Truss', projector: 'Projector' };
+const FLOOR: [number, number, number] = [0.44, 0.45, 0.49];
 
 export interface VenueObject {
   name: string;
@@ -14,7 +24,16 @@ export interface VenueObject {
   positions: Float32Array;
   indices: Uint32Array;
   colour: [number, number, number];
+  /** What it is listed with (Walls, Stage, Screens), which becomes its class. */
+  set?: string;
+  /** What MVR itself calls it. */
+  kind?: 'VideoScreen' | 'Truss' | 'Projector';
+  /** The thing it is a part of, when one thing was drawn as several: they go in as one. */
+  of?: number;
 }
+
+/** Things are numbered across calls, since an app may gather what it drew in more than one. */
+let thingsSoFar = 0;
 
 /** Several objects of one colour as one. */
 function together(all: VenueObject[]): VenueObject {
@@ -36,6 +55,12 @@ export function objectsIn(drawn: THREE.Object3D): VenueObject[] {
   const out: VenueObject[] = [];
   const at = new THREE.Vector3();
   const place = new THREE.Matrix4();
+  const things = new Map<THREE.Object3D, number>();
+  /** The nearest thing round it that says so. */
+  const holder = (o: THREE.Object3D, key: string) => {
+    for (let p: THREE.Object3D | null = o; p; p = p.parent) if (p.userData[key] !== undefined) return p;
+    return null;
+  };
 
   const add = (name: string, mesh: THREE.Mesh, world: THREE.Matrix4, start: number, count: number) => {
     const position = mesh.geometry.getAttribute('position');
@@ -62,25 +87,52 @@ export function objectsIn(drawn: THREE.Object3D): VenueObject[] {
     if (!indices.length || !positions.every(Number.isFinite)) return;
     const material = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     const c = (material as THREE.MeshStandardMaterial | undefined)?.color;
-    out.push({ name, positions: new Float32Array(positions), indices, colour: c ? [c.r, c.g, c.b] : [0.5, 0.5, 0.5] });
+    // Something laid out for a job, or marked on the venue: one thing, however many shapes it was drawn as.
+    const thing = holder(mesh, 'venueKit');
+    if (thing && !things.has(thing)) things.set(thing, thingsSoFar++);
+    const set = (mesh.userData.venueSet ?? thing?.userData.venueKit) as string | undefined;
+    const kind = KINDS[thing?.userData.venueKind as LaidOut['kind']];
+    out.push({
+      name: thing?.name || name,
+      positions: new Float32Array(positions),
+      indices,
+      colour: c ? [c.r, c.g, c.b] : [0.5, 0.5, 0.5],
+      ...(set ? { set } : {}),
+      ...(kind ? { kind } : {}),
+      ...(thing ? { of: things.get(thing) } : {}),
+    });
   };
 
   drawn.traverse((o) => {
+    const floors = o.userData.venueFloor as (() => VenueFloor[]) | undefined;
+    if (typeof floors === 'function') {
+      const flip = o.matrixWorld.determinant() < 0;
+      for (const f of floors()) {
+        const positions = new Float32Array(f.positions);
+        for (let i = 0; i < positions.length; i += 3) at.fromArray(positions, i).applyMatrix4(o.matrixWorld).toArray(positions, i);
+        const indices = new Uint32Array(f.indices);
+        if (flip) for (let i = 0; i < indices.length; i += 3) [indices[i + 1], indices[i + 2]] = [indices[i + 2], indices[i + 1]];
+        if (positions.every(Number.isFinite)) out.push({ name: f.name, positions, indices, colour: FLOOR, set: 'Floor' });
+      }
+    }
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh || o.userData.venueGhost || !mesh.geometry.getAttribute('position')) return;
     const { geometry } = mesh;
     const total = geometry.index?.count ?? geometry.getAttribute('position').count;
+    // A wall or a platform goes by its layer's name in the drawing, which is what whoever drew it called it.
+    const layer = holder(mesh, 'venueLayer')?.userData.venueLayer as string | undefined;
     const each = mesh.userData.eachGroup as string | undefined;
     if (each) {
-      geometry.groups.forEach((g, i) => add(`${each} ${i + 1}`, mesh, mesh.matrixWorld, g.start, g.count));
+      const many = geometry.groups.length > 1;
+      geometry.groups.forEach((g, i) => add(many ? `${layer || each} ${i + 1}` : layer || each, mesh, mesh.matrixWorld, g.start, g.count));
       return;
     }
     const copies = mesh as THREE.InstancedMesh;
-    if (!copies.isInstancedMesh) return add(mesh.name || 'Venue', mesh, mesh.matrixWorld, 0, total);
+    if (!copies.isInstancedMesh) return add(mesh.name || layer || 'Venue', mesh, mesh.matrixWorld, 0, total);
     const from = out.length;
     for (let i = 0; i < copies.count; i++) {
       copies.getMatrixAt(i, place);
-      add(mesh.name || 'Venue', mesh, place.premultiply(mesh.matrixWorld), 0, total);
+      add(mesh.name || layer || 'Venue', mesh, place.premultiply(mesh.matrixWorld), 0, total);
     }
     // A block of seats is one thing to whoever opens the scene, not five hundred.
     if (mesh.userData.asOne && out.length > from) out.push(together(out.splice(from)));
@@ -138,19 +190,35 @@ export function mvrOf(name: string, id: string, objects: VenueObject[]): Uint8Ar
   const uuid = (n: number) =>
     `${stem.slice(0, 8)}-${stem.slice(8, 12)}-4${stem.slice(12, 15)}-8${stem.slice(15, 18)}-${stem.slice(18, 22)}${n.toString(16).padStart(8, '0')}`;
   const still = '{1,0,0}{0,1,0}{0,0,1}{0,0,0}';
+  // The parts of one thing are one node with a shape each, so a screen is one screen to whoever opens it.
+  const nodes: Array<{ first: VenueObject; files: number[] }> = [];
+  const byThing = new Map<number, number>();
+  objects.forEach((o, i) => {
+    const at = o.of === undefined ? undefined : byThing.get(o.of);
+    if (at !== undefined) return void nodes[at].files.push(i + 1);
+    if (o.of !== undefined) byThing.set(o.of, nodes.length);
+    nodes.push({ first: o, files: [i + 1] });
+  });
+  const sets = [...new Set(objects.flatMap((o) => (o.set ? [o.set] : [])))];
+  const classOf = (set: string) => uuid(0xc0000000 + sets.indexOf(set));
+  const classes = sets.length ? `    <AUXData>\n${sets.map((set) => `      <Class name="${xml(set)}" uuid="${classOf(set)}"/>`).join('\n')}\n    </AUXData>\n` : '';
   const scene = `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<GeneralSceneDescription verMajor="1" verMinor="6" provider="Pixel Map Maker" providerVersion="1">
+<GeneralSceneDescription verMajor="1" verMinor="6" provider="Pixel Map Maker" providerVersion="2">
   <Scene>
-    <Layers>
+${classes}    <Layers>
       <Layer name="${xml(name)}" uuid="${uuid(0)}">
         <ChildList>
-${objects
-  .map(
-    (o, i) => `          <SceneObject name="${xml(o.name)}" uuid="${uuid(i + 1)}">
-            <Matrix>${still}</Matrix>
-            <Geometries><Geometry3D fileName="venue-${i + 1}.glb"><Matrix>${still}</Matrix></Geometry3D></Geometries>
-          </SceneObject>`
-  )
+${nodes
+  .map(({ first, files }, i) => {
+    // The order is the schema's: only a plain scene object may have them in any.
+    const tag = first.kind ?? 'SceneObject';
+    return `          <${tag} name="${xml(first.name)}" uuid="${uuid(i + 1)}">
+            <Matrix>${still}</Matrix>${first.set ? `\n            <Classing>${classOf(first.set)}</Classing>` : ''}
+            <Geometries>${files.map((n) => `<Geometry3D fileName="venue-${n}.glb"><Matrix>${still}</Matrix></Geometry3D>`).join('')}</Geometries>${
+              tag === 'Projector' ? '\n            <Projections/>' : ''
+            }${tag === 'SceneObject' ? '' : '\n            <FixtureID></FixtureID>'}
+          </${tag}>`;
+  })
   .join('\n')}
         </ChildList>
       </Layer>

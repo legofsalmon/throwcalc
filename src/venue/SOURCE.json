@@ -12,9 +12,10 @@
     "mvr.ts",
     "plan.ts",
     "scan.ts",
+    "snap.ts",
     "tools.ts",
     "types.ts",
     "zip.ts"
   ],
-  "sha256": "840f12e028df0c67827e4635a27a684b7515a759056c66baecc5427cb2b0efee"
+  "sha256": "67a1e8abbf38dc53aa7ba954baa888834c72e9a1e2f1188ca7866193a371ac55"
 }

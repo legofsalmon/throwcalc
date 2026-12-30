@@ -34,11 +34,53 @@ export const middleOf = (e: Extent): [number, number] => [(e.minX + e.maxX) / 2,
 /** A guess for a drawing that does not say its units: no building is a kilometre of metres. */
 export const guessUnits = (e: Extent | null) => (e && Math.max(e.maxX - e.minX, e.maxY - e.minY) > 1000 ? 0.001 : 1);
 
-/** What a layer's name says it is, so a well-kept drawing stands up by itself. */
+/** A layer's name as the words in it: `A-WALL`, `Stage_Lighting` and `stageLighting2` are each read word by word. */
+export const wordsIn = (name: string) =>
+  name
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2')
+    .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, '$1 $2')
+    .toLowerCase()
+    .split(/[^\p{L}]+/u)
+    .filter(Boolean);
+
+const said = (words: string) => new Set(words.split(/\s+/).filter(Boolean));
+/**
+ * Whole words, because letters found anywhere made a platform of STAGE
+ * LIGHTING and walls of WALLPAPER. The short forms are the ones architects'
+ * layer names use (A-FLOR, A-CLNG, A-WALL-PATT).
+ */
+const SAYS = {
+  // Drawn on the building, not the building: these win over everything after them.
+  flat: said(`
+    dim dims dimension dimensions text txt anno annotation annotations title titleblock ttlb note notes iden tag tags label labels
+    hatch hatching patt pattern defpoints viewport viewports grid grids gridline gridlines centreline centrelines centerline centerlines
+    elev elevation elevations sect section sections detl detail details demo demolition demolished symb symbol symbols legend
+    lighting light lights lite lx truss trusses trussing rigging rig hoist hoists motor motors fixture fixtures projector projectors projection
+    drape drapes curtain curtains cable cables cabling conduit hvac duct ducts pipe pipes sprinkler sprinklers services electrical elec power powr socket sockets outlet outlets
+    furniture furn planting person people loudspeaker loudspeakers speaker speakers audio sound handrail handrails balustrade balustrades railing railings
+    door doors window windows glazing glaz sign signs signage finish finishes tile tiles tiling paint mounted equipment eqpm`),
+  ceiling: said('ceiling ceilings clng soffit soffits roof roofs canopy decke plafond techo soffitto'),
+  walls: said('wall walls partition partitions prtn proscenium cladding mauer mauern wand wande waende muro muros muri mur murs pared paredes'),
+  seating: said('seat seats seating chair chairs bench benches pew pews bleacher bleachers grandstand tribune'),
+  stage: said('stage stages apron thrust rostrum rostra riser risers podium platform platforms buhne buehne scene'),
+  floor: said('floor floors flooring flor slab boden sol suelo pavimento'),
+};
+export type LayerSays = keyof typeof SAYS;
+
+/** What a layer's name says it holds, by the whole words in it, or null when it says nothing we know. */
+export function layerSays(name: string): LayerSays | null {
+  const words = wordsIn(name);
+  for (const kind of Object.keys(SAYS) as LayerSays[]) if (words.some((w) => SAYS[kind].has(w))) return kind;
+  return null;
+}
+
+/** What a layer is drawn as from its name, so a well-kept drawing stands up by itself. */
 export function guessUse(name: string): { use: LayerUse; height: number } {
-  if (/dim|text|anno|title|note|hatch|defpoints|viewport|grid/i.test(name)) return { use: 'lines', height: 4 };
-  if (/wall|mauer|wand|muro|\bmur\b|partition/i.test(name)) return { use: 'walls', height: 4 };
-  if (/stage|b(ü|ue)hne|sc(è|e)ne|podium|platform/i.test(name)) return { use: 'platform', height: 1.2 };
+  const says = layerSays(name);
+  if (says === 'walls') return { use: 'walls', height: 4 };
+  if (says === 'stage') return { use: 'platform', height: 1.2 };
   return { use: 'lines', height: 4 };
 }
 

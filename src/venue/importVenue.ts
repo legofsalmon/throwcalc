@@ -31,6 +31,34 @@ async function hash(bytes: ArrayBuffer | Uint8Array<ArrayBuffer>): Promise<strin
 
 const sizeInWords = (metres: number) => (metres < 0.01 ? `${Math.max(1, Math.round(metres * 1000))} mm` : metres < 1 ? `${Math.round(metres * 100)} cm` : `${metres.toFixed(1)} m`);
 
+/** The units a drawing can say it is in, by metres in one of them. */
+const UNITS: Array<[number, string]> = [[0.001, 'millimetres'], [0.01, 'centimetres'], [0.1, 'decimetres'], [1, 'metres'], [1000, 'kilometres'], [0.0254, 'inches'], [0.3048, 'feet'], [0.9144, 'yards'], [1609.344, 'miles']];
+/** The ones drawings are really made in, to offer when the one it says cannot be right. */
+const DRAWN_IN = [0.001, 1, 0.0254, 0.3048, 0.01];
+const acrossInWords = (metres: number) => (metres < 10 ? sizeInWords(metres) : `${String(Math.round(metres)).replace(/\B(?=(\d{3})+$)/g, ',')} m`);
+
+/**
+ * A drawing that states its units can still be wrong about them: AutoCAD
+ * writes inches into a drawing made in millimetres unless someone changes it,
+ * which makes a 20 m hall 508 m. So a venue under 5 m or over 300 m across is
+ * asked about, with the units that would make it an ordinary size. A site that
+ * really is that big is only asked a question: the size is never changed here,
+ * because a wrong fix is worse than one.
+ */
+export function doubtUnits(longest: number, metresPerUnit: number): string | null {
+  const across = longest * metresPerUnit;
+  if (!(longest > 0) || (across >= 5 && across <= 300)) return null;
+  const said = UNITS.find(([m]) => Math.abs(m - metresPerUnit) < m * 1e-6)?.[1];
+  // The likeliest is the one that makes it nearest an ordinary room, 30 m.
+  const off = (m: number) => Math.abs(Math.log((longest * m) / 30));
+  const likely = DRAWN_IN.filter((m) => m !== metresPerUnit && longest * m >= 5 && longest * m <= 300).sort((a, b) => off(a) - off(b))[0];
+  return [
+    said ? `This drawing says it is in ${said}, which makes it ${acrossInWords(across)} across.` : `This drawing's own units make it ${acrossInWords(across)} across.`,
+    ...(likely ? [`Drawn in ${UNITS.find(([m]) => m === likely)![1]} it would be ${acrossInWords(longest * likely)}.`] : []),
+    'Check the size below.',
+  ].join(' ');
+}
+
 /** The part that reads a DWG is large, so it is only fetched for one. */
 async function readDwg(bytes: ArrayBuffer) {
   let part: typeof import('./dwg');
@@ -114,6 +142,13 @@ export async function importVenue(fileName: string, bytes: ArrayBuffer, mostMode
 
   const notes: string[] = [];
   if (drawing.metresPerUnit === null) notes.push('The drawing does not say what units it is in, so check the size below.');
+  else {
+    // Measured on the walls where there are any: a title block or a site plan round the building is not the building.
+    const walls = new Set(layers.filter((l) => l.use === 'walls').map((l) => l.name));
+    const e = planExtent(drawing.layers, (n) => walls.has(n)) ?? extent;
+    const doubt = doubtUnits(Math.max(e.maxX - e.minX, e.maxY - e.minY), drawing.metresPerUnit);
+    if (doubt) notes.push(doubt);
+  }
   if (drawing.solids) notes.push(`${drawing.solids} 3D object${drawing.solids === 1 ? '' : 's'} could not be read. Export a GLB from your CAD software to bring those in.`);
   const metresPerUnit = drawing.metresPerUnit ?? guessUnits(extent);
   if (drawing.thinnedTo) notes.push(`The drawing is too detailed to show whole, so lines smaller than ${sizeInWords(drawing.thinnedTo * metresPerUnit)} were left out.`);

@@ -159,6 +159,7 @@ export function drawLaidOut(i: LaidOut, ring?: string): THREE.Group {
   const group = new THREE.Group();
   group.name = i.name;
   group.userData.venueKit = HEADINGS[i.kind];
+  group.userData.venueKind = i.kind;
   group.add(...DRAW[i.kind](i));
   group.traverse((o) => {
     if (!(o as THREE.Mesh).isMesh) return;
